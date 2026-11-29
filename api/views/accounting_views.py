@@ -7,6 +7,7 @@ from rest_framework.permissions import IsAuthenticated
 from api.models import Account, JournalEntry, JournalLine
 from api.serializers.accounting_serializers import AccountSerializer, JournalEntrySerializer
 from api.services.accounting_service import AccountingService
+from api.services import ai_insights_service
 from api.utils.response import ApiResponse
 from api.utils.pagination import paginate_queryset
 from api.permissions import has_permission, has_any_permission
@@ -191,6 +192,30 @@ def get_dashboard_summary(request):
         )
     except Exception as e:
         logger.error(f"Dashboard error: {e}", exc_info=True)
+        return ApiResponse(message=str(e), errors=str(e), status_code=500)
+
+
+@api_view(['GET'])
+@permission_classes([IsAuthenticated, has_permission('dashboard_overview', 'view')])
+def get_dashboard_ai_summary(request):
+    """Narrates the same numbers the dashboard already shows — gated on the
+    same dashboard_overview.view permission as get_dashboard_summary itself,
+    since this adds no new visibility, just a plain-language read of figures
+    the caller can already see. Not auto-loaded: the frontend only calls
+    this when the admin explicitly asks for a summary, so idle dashboard
+    views don't spend Gemini calls."""
+    if not ai_insights_service.is_configured():
+        return ApiResponse(message="AI summary is not configured", errors="Gemini API key not set", status_code=503)
+    try:
+        period_from = parse_date(request.query_params.get('from')) if request.query_params.get('from') else None
+        period_to = parse_date(request.query_params.get('to')) if request.query_params.get('to') else None
+        data = _svc.get_dashboard_summary(period_from=period_from, period_to=period_to)
+        locale = 'bn' if request.query_params.get('locale') == 'bn' else 'en'
+        period_key = f"{data['period_from']}:{data['period_to']}"
+        summary = ai_insights_service.generate_dashboard_summary(data, locale, period_key)
+        return ApiResponse(message="AI summary generated", data={'summary': summary})
+    except Exception as e:
+        logger.error(f"Dashboard AI summary error: {e}", exc_info=True)
         return ApiResponse(message=str(e), errors=str(e), status_code=500)
 
 

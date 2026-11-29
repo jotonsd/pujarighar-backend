@@ -192,6 +192,7 @@ urlpatterns = [
 
     # ─── Dashboard ────────────────────────────────────────────────────────────
     path('dashboard/summary/', views.get_dashboard_summary, name='dashboard-summary'),
+    path('dashboard/ai-summary/', views.get_dashboard_ai_summary, name='dashboard-ai-summary'),
 
     # ─── Banners ──────────────────────────────────────────────────────────────
     path('banners/',                  views.list_banners,     name='banner-list'),
