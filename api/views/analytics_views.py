@@ -99,6 +99,18 @@ def traffic_metrics(request):
 
 @api_view(['GET'])
 @permission_classes([IsAuthenticated, has_permission('analytics', 'view')])
+def realtime_metrics(request):
+    try:
+        return ApiResponse(message='Realtime metrics retrieved', data=_svc.get_realtime_metrics())
+    except GoogleNotConnectedError as e:
+        return ApiResponse(message=str(e), errors=str(e), status_code=400)
+    except Exception as e:
+        logger.exception('Failed to fetch GA4 realtime metrics')
+        return ApiResponse(message='Failed to fetch realtime metrics', errors=str(e), status_code=502)
+
+
+@api_view(['GET'])
+@permission_classes([IsAuthenticated, has_permission('analytics', 'view')])
 def sales_metrics(request):
     from_str, to_str = _date_range(request)
 

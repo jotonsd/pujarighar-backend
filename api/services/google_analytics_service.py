@@ -15,7 +15,7 @@ from django.core.cache import cache
 from django.utils import timezone
 from google.analytics.data_v1beta import BetaAnalyticsDataClient
 from google.analytics.data_v1beta.types import (
-    DateRange, Dimension, Metric, OrderBy, RunReportRequest,
+    DateRange, Dimension, Metric, OrderBy, RunReportRequest, RunRealtimeReportRequest,
 )
 from google.oauth2.credentials import Credentials
 from google_auth_oauthlib.flow import Flow
@@ -264,6 +264,68 @@ class GoogleAnalyticsService:
             }
 
         return self._cached(f'ga4:traffic:{integration.ga4_property_id}:{start_date}:{end_date}', fetch)
+
+    # ─── Realtime (last ~30 min, GA4's own window — not cached beyond a few
+    # seconds, since the whole point is "right now") ────────────────────────
+
+    REALTIME_CACHE_TIMEOUT = 10
+
+    def get_realtime_metrics(self) -> dict:
+        integration = self._require_selection()
+
+        def fetch():
+            creds = self.get_credentials()
+            client = BetaAnalyticsDataClient(credentials=creds)
+            property_name = f'properties/{integration.ga4_property_id}'
+
+            totals = client.run_realtime_report(RunRealtimeReportRequest(
+                property=property_name,
+                metrics=[Metric(name='activeUsers')],
+            ))
+            active_users = int(totals.rows[0].metric_values[0].value) if totals.rows else 0
+
+            pages = client.run_realtime_report(RunRealtimeReportRequest(
+                property=property_name,
+                dimensions=[Dimension(name='unifiedScreenName')],
+                metrics=[Metric(name='activeUsers')],
+                order_bys=[OrderBy(metric=OrderBy.MetricOrderBy(metric_name='activeUsers'), desc=True)],
+                limit=10,
+            ))
+            top_active_pages = [{
+                'page': row.dimension_values[0].value or '(not set)',
+                'active_users': int(row.metric_values[0].value),
+            } for row in pages.rows]
+
+            events = client.run_realtime_report(RunRealtimeReportRequest(
+                property=property_name,
+                dimensions=[Dimension(name='eventName')],
+                metrics=[Metric(name='eventCount')],
+                order_bys=[OrderBy(metric=OrderBy.MetricOrderBy(metric_name='eventCount'), desc=True)],
+                limit=10,
+            ))
+            recent_events = [{
+                'event': row.dimension_values[0].value,
+                'count': int(row.metric_values[0].value),
+            } for row in events.rows]
+
+            devices = client.run_realtime_report(RunRealtimeReportRequest(
+                property=property_name,
+                dimensions=[Dimension(name='deviceCategory')],
+                metrics=[Metric(name='activeUsers')],
+            ))
+            device_breakdown = [{
+                'device': row.dimension_values[0].value,
+                'active_users': int(row.metric_values[0].value),
+            } for row in devices.rows]
+
+            return {
+                'active_users': active_users,
+                'top_active_pages': top_active_pages,
+                'recent_events': recent_events,
+                'device_breakdown': device_breakdown,
+            }
+
+        return self._cached(f'ga4:realtime:{integration.ga4_property_id}', fetch, timeout=self.REALTIME_CACHE_TIMEOUT)
 
     # ─── Sales (GA4 ecommerce) ──────────────────────────────────────────────
 
