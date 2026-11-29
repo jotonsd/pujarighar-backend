@@ -8,6 +8,7 @@ from rest_framework.permissions import AllowAny, IsAuthenticated
 from api.permissions import has_permission
 from api.services.accounting_service import AccountingService
 from api.services.google_analytics_service import GoogleAnalyticsService, GoogleNotConnectedError
+from api.services import ai_citation_service
 from api.utils.response import ApiResponse
 
 logger = logging.getLogger(__name__)
@@ -194,3 +195,16 @@ def pagespeed_seo_refresh(request):
     except Exception as e:
         logger.exception('Failed to refresh PageSpeed Insights scores')
         return ApiResponse(message='Failed to refresh SEO score', errors=str(e), status_code=502)
+
+
+@api_view(['GET'])
+@permission_classes([IsAuthenticated, has_permission('analytics', 'view')])
+def ai_citation_check(request):
+    force = request.query_params.get('force') == 'true'
+    try:
+        if not ai_citation_service.is_configured():
+            return ApiResponse(message='Gemini API key is not configured', status_code=400)
+        return ApiResponse(message='AI citation check retrieved', data=ai_citation_service.run_citation_check(force=force))
+    except Exception as e:
+        logger.exception('Failed to run AI citation check')
+        return ApiResponse(message=str(e), errors=str(e), status_code=502)

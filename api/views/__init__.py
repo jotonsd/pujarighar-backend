@@ -60,6 +60,8 @@ from .accounting_views import (
     get_income_report, get_expense_report,
     get_dashboard_summary, get_dashboard_ai_summary, create_manual_journal,
     get_net_profit_report,
+    get_repeat_purchase_report, get_stockout_frequency_report, get_courier_fulfillment_report,
+    get_cod_vs_prepaid_report, get_promo_margin_report, get_payment_gateway_failure_report,
 )
 from .notification_views import list_notifications, list_all_notifications, mark_all_read, mark_one_read
 from .device_token_views import register_device_token, unregister_device_token
@@ -90,7 +92,7 @@ from .log_views import list_log_files, get_log_file, clear_cache
 from .analytics_views import (
     google_connect_url, google_callback, google_status, google_properties,
     google_select, google_disconnect, traffic_metrics, sales_metrics, seo_metrics,
-    pagespeed_seo, pagespeed_seo_refresh, realtime_metrics,
+    pagespeed_seo, pagespeed_seo_refresh, realtime_metrics, ai_citation_check,
 )
 from .courier_views import (
     providers, update_provider, regenerate_webhook_secret, provider_logo, delivery_partners,

@@ -7,6 +7,7 @@ from rest_framework.permissions import IsAuthenticated
 from api.models import Account, JournalEntry, JournalLine
 from api.serializers.accounting_serializers import AccountSerializer, JournalEntrySerializer
 from api.services.accounting_service import AccountingService
+from api.services.operations_report_service import OperationsReportService
 from api.services import ai_insights_service
 from api.utils.response import ApiResponse
 from api.utils.pagination import paginate_queryset
@@ -16,6 +17,7 @@ from api.utils.dates import parse_date
 
 logger = logging.getLogger(__name__)
 _svc = AccountingService()
+_ops_svc = OperationsReportService()
 
 # Accounts are a shared lookup consumed by several other modules' dropdowns
 # (journal entry lines, ledger account picker, expense/income report filters)
@@ -173,6 +175,76 @@ def get_net_profit_report(request):
         data = _svc.get_profit_loss(request.query_params.get('from', ''), request.query_params.get('to', ''))
         return ApiResponse(message="Net profit report retrieved", data=data)
     except Exception as e:
+        return ApiResponse(message=str(e), errors=str(e), status_code=500)
+
+
+def _ops_date_range(request):
+    return request.query_params.get('from', ''), request.query_params.get('to', '')
+
+
+@api_view(['GET'])
+@permission_classes([IsAuthenticated, has_permission('analytics', 'view')])
+def get_repeat_purchase_report(request):
+    from_str, to_str = _ops_date_range(request)
+    try:
+        return ApiResponse(message="Repeat purchase report retrieved", data=_ops_svc.get_repeat_purchase_report(from_str, to_str))
+    except Exception as e:
+        logger.exception('Failed to compute repeat purchase report')
+        return ApiResponse(message=str(e), errors=str(e), status_code=500)
+
+
+@api_view(['GET'])
+@permission_classes([IsAuthenticated, has_permission('analytics', 'view')])
+def get_stockout_frequency_report(request):
+    from_str, to_str = _ops_date_range(request)
+    try:
+        return ApiResponse(message="Stock-out frequency report retrieved", data=_ops_svc.get_stockout_frequency_report(from_str, to_str))
+    except Exception as e:
+        logger.exception('Failed to compute stock-out frequency report')
+        return ApiResponse(message=str(e), errors=str(e), status_code=500)
+
+
+@api_view(['GET'])
+@permission_classes([IsAuthenticated, has_permission('analytics', 'view')])
+def get_courier_fulfillment_report(request):
+    from_str, to_str = _ops_date_range(request)
+    try:
+        return ApiResponse(message="Courier fulfillment report retrieved", data=_ops_svc.get_courier_fulfillment_report(from_str, to_str))
+    except Exception as e:
+        logger.exception('Failed to compute courier fulfillment report')
+        return ApiResponse(message=str(e), errors=str(e), status_code=500)
+
+
+@api_view(['GET'])
+@permission_classes([IsAuthenticated, has_permission('analytics', 'view')])
+def get_cod_vs_prepaid_report(request):
+    from_str, to_str = _ops_date_range(request)
+    try:
+        return ApiResponse(message="COD vs prepaid report retrieved", data=_ops_svc.get_cod_vs_prepaid_report(from_str, to_str))
+    except Exception as e:
+        logger.exception('Failed to compute COD vs prepaid report')
+        return ApiResponse(message=str(e), errors=str(e), status_code=500)
+
+
+@api_view(['GET'])
+@permission_classes([IsAuthenticated, has_permission('analytics', 'view')])
+def get_promo_margin_report(request):
+    from_str, to_str = _ops_date_range(request)
+    try:
+        return ApiResponse(message="Promo margin report retrieved", data=_ops_svc.get_promo_margin_report(from_str, to_str))
+    except Exception as e:
+        logger.exception('Failed to compute promo margin report')
+        return ApiResponse(message=str(e), errors=str(e), status_code=500)
+
+
+@api_view(['GET'])
+@permission_classes([IsAuthenticated, has_permission('analytics', 'view')])
+def get_payment_gateway_failure_report(request):
+    from_str, to_str = _ops_date_range(request)
+    try:
+        return ApiResponse(message="Payment gateway failure report retrieved", data=_ops_svc.get_payment_gateway_failure_report(from_str, to_str))
+    except Exception as e:
+        logger.exception('Failed to compute payment gateway failure report')
         return ApiResponse(message=str(e), errors=str(e), status_code=500)
 
 

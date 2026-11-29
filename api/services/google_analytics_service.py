@@ -216,15 +216,34 @@ class GoogleAnalyticsService:
 
             totals = self._run_ga4_report(
                 integration.ga4_property_id, creds,
-                metrics=[Metric(name='sessions'), Metric(name='totalUsers'), Metric(name='newUsers')],
+                metrics=[
+                    Metric(name='sessions'), Metric(name='totalUsers'), Metric(name='newUsers'),
+                    Metric(name='bounceRate'), Metric(name='engagementRate'), Metric(name='averageSessionDuration'),
+                ],
                 date_ranges=date_range,
             )
             if totals.rows:
                 t = totals.rows[0].metric_values
                 sessions_total, users_total, new_users_total = int(t[0].value), int(t[1].value), int(t[2].value)
+                bounce_rate = round(float(t[3].value) * 100, 1)
+                engagement_rate = round(float(t[4].value) * 100, 1)
+                avg_session_duration_seconds = round(float(t[5].value), 1)
             else:
                 sessions_total = users_total = new_users_total = 0
+                bounce_rate = engagement_rate = avg_session_duration_seconds = 0.0
             returning_users_total = max(users_total - new_users_total, 0)
+
+            devices = self._run_ga4_report(
+                integration.ga4_property_id, creds,
+                dimensions=[Dimension(name='deviceCategory')],
+                metrics=[Metric(name='sessions')],
+                date_ranges=date_range,
+                order_bys=[OrderBy(metric=OrderBy.MetricOrderBy(metric_name='sessions'), desc=True)],
+            )
+            device_breakdown = [{
+                'device': row.dimension_values[0].value,
+                'sessions': int(row.metric_values[0].value),
+            } for row in devices.rows]
 
             sources = self._run_ga4_report(
                 integration.ga4_property_id, creds,
@@ -258,9 +277,13 @@ class GoogleAnalyticsService:
                 'users_total': users_total,
                 'new_users_total': new_users_total,
                 'returning_users_total': returning_users_total,
+                'bounce_rate': bounce_rate,
+                'engagement_rate': engagement_rate,
+                'avg_session_duration_seconds': avg_session_duration_seconds,
                 'daily': daily_rows,
                 'top_traffic_sources': top_sources,
                 'country_breakdown': country_breakdown,
+                'device_breakdown': device_breakdown,
             }
 
         return self._cached(f'ga4:traffic:{integration.ga4_property_id}:{start_date}:{end_date}', fetch)
@@ -432,6 +455,26 @@ class GoogleAnalyticsService:
                 'ctr': round(row['ctr'] * 100, 2), 'position': round(row['position'], 1),
             } for row in query(['query'], row_limit=10)]
 
+            # Per-keyword rank history — re-slices the same per-query data
+            # already fetched above (query at daily grain) for the top 5
+            # queries, so "Top Queries" becomes a real position-over-time
+            # line chart rather than one aggregate-window number.
+            def query_filtered(dimensions, dim_name, dim_value, row_limit=1000):
+                body = {
+                    'startDate': start_date, 'endDate': end_date, 'dimensions': dimensions, 'rowLimit': row_limit,
+                    'dimensionFilterGroups': [{'filters': [{'dimension': dim_name, 'operator': 'equals', 'expression': dim_value}]}],
+                }
+                return service.searchanalytics().query(siteUrl=site_url, body=body).execute().get('rows', [])
+
+            keyword_position_history = [{
+                'query': tq['query'],
+                'daily': [{
+                    'date': row['keys'][0],
+                    'position': round(row['position'], 1),
+                    'clicks': row['clicks'],
+                } for row in query_filtered(['date'], 'query', tq['query'])],
+            } for tq in top_queries[:5]]
+
             top_pages = [{
                 'page': row['keys'][0], 'clicks': row['clicks'], 'impressions': row['impressions'],
                 'ctr': round(row['ctr'] * 100, 2), 'position': round(row['position'], 1),
@@ -448,6 +491,7 @@ class GoogleAnalyticsService:
                 'daily': daily,
                 'top_queries': top_queries,
                 'top_pages': top_pages,
+                'keyword_position_history': keyword_position_history,
                 'indexed_pages_estimate': indexed_pages,
                 'core_web_vitals': core_web_vitals,
             }

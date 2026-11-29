@@ -70,6 +70,12 @@ urlpatterns = [
     path('reports/expenses/',                  views.get_expense_report,         name='expense-report'),
     path('reports/sales/',                     views.get_sales_report,           name='sales-report'),
     path('reports/net-profit/',                views.get_net_profit_report,      name='net-profit-report'),
+    path('reports/operations/repeat-purchase/',      views.get_repeat_purchase_report,        name='ops-repeat-purchase'),
+    path('reports/operations/stockout-frequency/',   views.get_stockout_frequency_report,      name='ops-stockout-frequency'),
+    path('reports/operations/courier-fulfillment/',  views.get_courier_fulfillment_report,     name='ops-courier-fulfillment'),
+    path('reports/operations/cod-vs-prepaid/',       views.get_cod_vs_prepaid_report,          name='ops-cod-vs-prepaid'),
+    path('reports/operations/promo-margin/',         views.get_promo_margin_report,            name='ops-promo-margin'),
+    path('reports/operations/payment-failures/',     views.get_payment_gateway_failure_report, name='ops-payment-failures'),
     path('reports/carts/',                     views.get_cart_report,            name='cart-report'),
     path('products/<uuid:pk>/package-items/',  views.list_package_items, name='package-items'),
     path('products/<uuid:pk>/package-items/add/', views.add_package_item, name='package-item-add'),
@@ -296,6 +302,7 @@ urlpatterns = [
     path('analytics/seo/',                views.seo_metrics,        name='analytics-seo'),
     path('analytics/seo/pagespeed/',          views.pagespeed_seo,         name='analytics-seo-pagespeed'),
     path('analytics/seo/pagespeed/refresh/',  views.pagespeed_seo_refresh, name='analytics-seo-pagespeed-refresh'),
+    path('analytics/ai-citation/',            views.ai_citation_check,     name='analytics-ai-citation'),
 
     # ─── Courier ────────────────────────────────────────────────────────────────
     path('courier/providers/',                    views.providers,                 name='courier-providers'),
