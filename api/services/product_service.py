@@ -132,7 +132,18 @@ class ProductService:
         Discount.scope exactly-or-'BOTH' — same gating PromoCode.scope
         already uses — so a channel-scoped discount doesn't leak into the
         other channel's list/search pricing."""
-        disc_qs = Discount.objects.filter(product=OuterRef('pk'), is_active=True)
+        # Same start_date/end_date gating as Product._active_discount() (the
+        # single-product detail path) — this subquery was missing it
+        # entirely, so a discount with a future start_date (or a past
+        # end_date) still showed as active on every list/grid view (Home,
+        # Shop, "has_discount" filter) even though the detail page correctly
+        # excluded it.
+        today = timezone.now().date()
+        disc_qs = Discount.objects.filter(product=OuterRef('pk'), is_active=True).filter(
+            Q(start_date__isnull=True) | Q(start_date__lte=today),
+        ).filter(
+            Q(end_date__isnull=True) | Q(end_date__gte=today),
+        )
         if channel:
             disc_qs = disc_qs.filter(Q(scope='BOTH') | Q(scope=channel))
         disc_type = Subquery(disc_qs.values('discount_type')[:1])
