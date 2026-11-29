@@ -86,6 +86,7 @@ def _nav_registry() -> list:
             item('/admin/settings/cashback',         'gift',  'ক্যাশব্যাক',      'Cashback', 'cashback'),
         ]),
         group('file-bar-chart', 'রিপোর্ট', 'Reports', [
+            item('/admin/reports/net-profit',           'scale',         'নিট লাভ রিপোর্ট',           'Net Profit Report', 'reports_net_profit'),
             item('/admin/reports/sales',                'shopping-bag',  'বিক্রয় রিপোর্ট',            'Sales Report', 'reports_sales'),
             item('/admin/reports/carts',                'shopping-cart', 'কার্ট রিপোর্ট',             'Cart Report', 'reports_carts'),
             item('/admin/reports/purchases',            'receipt',       'ক্রয় রিপোর্ট',              'Purchase Report', 'reports_purchases'),

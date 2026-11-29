@@ -163,6 +163,20 @@ def get_expense_report(request):
 
 
 @api_view(['GET'])
+@permission_classes([IsAuthenticated, has_permission('reports_net_profit', 'view')])
+def get_net_profit_report(request):
+    """Same underlying figures as get_profit_loss (Accounting > Profit &
+    Loss) — a separate endpoint/permission because this one lives in the
+    admin Reports menu, grantable to a role that shouldn't otherwise see
+    the Accounting section at all."""
+    try:
+        data = _svc.get_profit_loss(request.query_params.get('from', ''), request.query_params.get('to', ''))
+        return ApiResponse(message="Net profit report retrieved", data=data)
+    except Exception as e:
+        return ApiResponse(message=str(e), errors=str(e), status_code=500)
+
+
+@api_view(['GET'])
 @permission_classes([IsAuthenticated, has_permission('accounting_sales_summary', 'view')])
 def get_sales_summary(request):
     try:
