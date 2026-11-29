@@ -468,11 +468,16 @@ class GoogleAnalyticsService:
 
             keyword_position_history = [{
                 'query': tq['query'],
+                # Search Console occasionally reports position < 1 (rounds to
+                # 0) for a near-zero-impression day on a long-tail query —
+                # not a real rank (positions start at 1), so it's dropped
+                # rather than plotted as "better than #1," which would pin
+                # the line to the very top and distort the whole chart.
                 'daily': [{
                     'date': row['keys'][0],
                     'position': round(row['position'], 1),
                     'clicks': row['clicks'],
-                } for row in query_filtered(['date'], 'query', tq['query'])],
+                } for row in query_filtered(['date'], 'query', tq['query']) if row['position'] >= 1],
             } for tq in top_queries[:5]]
 
             top_pages = [{
