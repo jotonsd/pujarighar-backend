@@ -48,16 +48,18 @@ def _build_prompt(data: dict, locale: str) -> str:
     return f"""You are a business analyst assistant for PujariGhar, a Bangladeshi religious/puja goods
 e-commerce store. Summarize this admin dashboard snapshot into a short, plain-language briefing
 (4-6 sentences, no headings, no markdown/bullets, just flowing text) that a busy shop owner can read
-in 10 seconds. Call out what matters most: revenue/profit trend, anything that needs attention
-(low stock, out of stock, pending orders, cash position, outstanding dues), and the best-selling
-product if notable. Be specific with numbers (already formatted, use as-is). Do not invent any
-numbers not given below. {lang_instruction}
+in 10 seconds. Call out what matters most: revenue/profit trend, BOTH this week's and this period's
+order count and amount (two separate figures — never merge or drop one), anything that needs
+attention (low stock, out of stock, pending orders, cash position, outstanding dues), and the
+best-selling product if notable. Be specific with numbers (already formatted, use as-is). Do not
+invent any numbers not given below. {lang_instruction}
 
 Period revenue: ৳{_format_money(data.get('this_month_revenue', '0'))}
 Period expense: ৳{_format_money(data.get('this_month_expense', '0'))}
 Period profit: ৳{_format_money(data.get('this_month_profit', '0'))}
 Revenue change vs previous period: {data.get('revenue_change_pct')}%
 This week's orders: {data.get('week_orders', 0)} (৳{_format_money(data.get('week_revenue', '0'))})
+This period's orders: {data.get('this_month_orders', 0)} (৳{_format_money(data.get('this_month_sales_amount', '0'))})
 Pending orders: {data.get('pending_orders', 0)}
 Low stock products: {data.get('low_stock_count', 0)}
 Out of stock products: {data.get('out_of_stock_count', 0)}
