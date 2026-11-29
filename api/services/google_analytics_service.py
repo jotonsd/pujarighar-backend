@@ -456,9 +456,9 @@ class GoogleAnalyticsService:
             } for row in query(['query'], row_limit=10)]
 
             # Per-keyword rank history — re-slices the same per-query data
-            # already fetched above (query at daily grain) for the top 5
-            # queries, so "Top Queries" becomes a real position-over-time
-            # line chart rather than one aggregate-window number.
+            # already fetched above (query at daily grain), so "Top Queries"
+            # becomes a real position-over-time line chart rather than one
+            # aggregate-window number.
             def query_filtered(dimensions, dim_name, dim_value, row_limit=1000):
                 body = {
                     'startDate': start_date, 'endDate': end_date, 'dimensions': dimensions, 'rowLimit': row_limit,
@@ -466,19 +466,25 @@ class GoogleAnalyticsService:
                 }
                 return service.searchanalytics().query(siteUrl=site_url, body=body).execute().get('rows', [])
 
-            keyword_position_history = [{
-                'query': tq['query'],
-                # Search Console occasionally reports position < 1 (rounds to
-                # 0) for a near-zero-impression day on a long-tail query —
-                # not a real rank (positions start at 1), so it's dropped
-                # rather than plotted as "better than #1," which would pin
-                # the line to the very top and distort the whole chart.
-                'daily': [{
-                    'date': row['keys'][0],
-                    'position': round(row['position'], 1),
-                    'clicks': row['clicks'],
-                } for row in query_filtered(['date'], 'query', tq['query']) if row['position'] >= 1],
-            } for tq in top_queries[:5]]
+            # A long-tail query can have almost no real daily position data
+            # (Search Console occasionally reports position < 1 — rounds to
+            # 0 — on a near-zero-impression day, which isn't a real rank and
+            # is dropped here) — a line with 0-1 valid points can't render at
+            # all, so candidates are drawn from more than just the top 5 by
+            # clicks, keeping only ones with enough points to actually plot
+            # a trend, in their original click-rank order.
+            MIN_HISTORY_POINTS = 5
+            candidate_queries = query(['query'], row_limit=15)
+            keyword_position_history = []
+            for cq in candidate_queries:
+                if len(keyword_position_history) >= 5:
+                    break
+                rows = [
+                    {'date': row['keys'][0], 'position': round(row['position'], 1), 'clicks': row['clicks']}
+                    for row in query_filtered(['date'], 'query', cq['keys'][0]) if row['position'] >= 1
+                ]
+                if len(rows) >= MIN_HISTORY_POINTS:
+                    keyword_position_history.append({'query': cq['keys'][0], 'daily': rows})
 
             top_pages = [{
                 'page': row['keys'][0], 'clicks': row['clicks'], 'impressions': row['impressions'],
