@@ -247,6 +247,7 @@ class GoogleAnalyticsService:
                     order_bys=[OrderBy(dimension=OrderBy.DimensionOrderBy(dimension_name='date'))],
                 )
                 return [{
+                    'date': self._ga4_date_to_iso(row.dimension_values[0].value),
                     'active_users': int(row.metric_values[0].value),
                     'views': int(row.metric_values[1].value),
                     'key_events': int(float(row.metric_values[2].value)),
@@ -259,8 +260,14 @@ class GoogleAnalyticsService:
             prev_daily = daily_for(prev_start.isoformat(), prev_end.isoformat())
 
             def pct_change(cur, prev):
+                # None (not 0.0) when both periods are zero — matches GA4's
+                # own convention of showing a bare "-" with no percentage at
+                # all when there's nothing to compare (e.g. no key events
+                # configured), rather than a misleading "0%".
+                if cur == 0 and prev == 0:
+                    return None
                 if prev == 0:
-                    return 0.0 if cur == 0 else 100.0
+                    return 100.0
                 return round((cur - prev) / prev * 100, 1)
 
             metrics_out = {
