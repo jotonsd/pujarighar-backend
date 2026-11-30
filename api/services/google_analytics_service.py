@@ -307,6 +307,21 @@ class GoogleAnalyticsService:
             ))
             active_users = int(totals.rows[0].metric_values[0].value) if totals.rows else 0
 
+            # Same 'minutesAgo' breakdown GA4's own Realtime overview chart
+            # uses (00 = this minute, 29 = 29 minutes ago) — sorted oldest
+            # to newest so a line/bar chart reads left-to-right as a
+            # timeline leading up to "now".
+            per_minute = client.run_realtime_report(RunRealtimeReportRequest(
+                property=property_name,
+                dimensions=[Dimension(name='minutesAgo')],
+                metrics=[Metric(name='activeUsers')],
+            ))
+            per_minute_map = {int(row.dimension_values[0].value): int(row.metric_values[0].value) for row in per_minute.rows}
+            active_users_per_minute = [
+                {'minutes_ago': m, 'active_users': per_minute_map.get(m, 0)}
+                for m in range(29, -1, -1)
+            ]
+
             pages = client.run_realtime_report(RunRealtimeReportRequest(
                 property=property_name,
                 dimensions=[Dimension(name='unifiedScreenName')],
@@ -343,6 +358,7 @@ class GoogleAnalyticsService:
 
             return {
                 'active_users': active_users,
+                'active_users_per_minute': active_users_per_minute,
                 'top_active_pages': top_active_pages,
                 'recent_events': recent_events,
                 'device_breakdown': device_breakdown,
