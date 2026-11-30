@@ -495,7 +495,14 @@ class AccountingService:
         ]
 
         # ── Financial obligations ─────────────────────────────────────────────
-        credit_moves = StockMovement.objects.filter(payment_method='CREDIT', movement_type='PURCHASE')
+        # Same movement set as SupplierSerializer._totals (the Suppliers
+        # page's own "total due") — SUPPLIER_RETURN carries a negative
+        # quantity, so including it here nets a credit return against what's
+        # owed. Omitting it (as this used to) overstated the dashboard's
+        # figure by however much stock had been returned to suppliers.
+        credit_moves = StockMovement.objects.filter(
+            payment_method='CREDIT', movement_type__in=['PURCHASE', 'SUPPLIER_RETURN'],
+        )
         total_credit = sum(m.unit_cost * m.quantity for m in credit_moves)
         total_paid_sup = SupplierPayment.objects.aggregate(t=Sum('amount'))['t'] or Decimal('0')
         supplier_outstanding = Decimal(str(total_credit)) - Decimal(str(total_paid_sup))
