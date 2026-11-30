@@ -91,7 +91,7 @@ from .promo_email_views import list_promo_emails, promo_email_audience, create_p
 from .log_views import list_log_files, get_log_file, clear_cache
 from .analytics_views import (
     google_connect_url, google_callback, google_status, google_properties,
-    google_select, google_disconnect, traffic_metrics, sales_metrics, seo_metrics,
+    google_select, google_disconnect, traffic_metrics, home_snapshot, sales_metrics, seo_metrics,
     pagespeed_seo, pagespeed_seo_refresh, realtime_metrics, ai_citation_check,
 )
 from .courier_views import (

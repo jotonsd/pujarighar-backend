@@ -297,6 +297,7 @@ urlpatterns = [
     path('analytics/google/select/',      views.google_select,      name='analytics-google-select'),
     path('analytics/google/disconnect/',  views.google_disconnect,  name='analytics-google-disconnect'),
     path('analytics/traffic/',            views.traffic_metrics,    name='analytics-traffic'),
+    path('analytics/home-snapshot/',      views.home_snapshot,      name='analytics-home-snapshot'),
     path('analytics/realtime/',           views.realtime_metrics,   name='analytics-realtime'),
     path('analytics/sales/',              views.sales_metrics,      name='analytics-sales'),
     path('analytics/seo/',                views.seo_metrics,        name='analytics-seo'),

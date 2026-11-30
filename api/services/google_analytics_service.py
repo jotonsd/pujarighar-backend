@@ -193,6 +193,89 @@ class GoogleAnalyticsService:
 
     # ─── Traffic ────────────────────────────────────────────────────────────
 
+    # ─── Home snapshot (GA4's own "Home" overview card — NOT realtime;
+    # this-period vs. the immediately-preceding equal-length period) ───────
+
+    def get_home_snapshot(self, start_date: str, end_date: str) -> dict:
+        """Active users / Views / Key events / Event count, each with their
+        %-change vs. the immediately-preceding period of equal length, plus
+        a day-indexed (not calendar-dated, since the two periods fall on
+        different calendar dates) daily series for both periods so a chart
+        can overlay "this period" against "previous period" like GA4's own
+        Home screen does. Deliberately does NOT attempt the "peer median and
+        range" industry-benchmark band shown in GA4's UI — that's Google's
+        internal benchmarking data, not exposed by the public Data API."""
+        integration = self._require_selection()
+
+        def fetch():
+            from datetime import date, timedelta
+            creds = self.get_credentials()
+
+            d_start = date.fromisoformat(start_date)
+            d_end = date.fromisoformat(end_date)
+            period_days = (d_end - d_start).days + 1
+            prev_end = d_start - timedelta(days=1)
+            prev_start = prev_end - timedelta(days=period_days - 1)
+
+            metrics = [
+                Metric(name='activeUsers'), Metric(name='screenPageViews'),
+                Metric(name='keyEvents'), Metric(name='eventCount'),
+            ]
+
+            def totals_for(range_start, range_end):
+                report = self._run_ga4_report(
+                    integration.ga4_property_id, creds,
+                    metrics=metrics,
+                    date_ranges=[DateRange(start_date=range_start, end_date=range_end)],
+                )
+                if not report.rows:
+                    return {'active_users': 0, 'views': 0, 'key_events': 0, 'event_count': 0}
+                v = report.rows[0].metric_values
+                return {
+                    'active_users': int(v[0].value),
+                    'views': int(v[1].value),
+                    'key_events': int(float(v[2].value)),
+                    'event_count': int(v[3].value),
+                }
+
+            def daily_for(range_start, range_end):
+                report = self._run_ga4_report(
+                    integration.ga4_property_id, creds,
+                    dimensions=[Dimension(name='date')],
+                    metrics=metrics,
+                    date_ranges=[DateRange(start_date=range_start, end_date=range_end)],
+                    order_bys=[OrderBy(dimension=OrderBy.DimensionOrderBy(dimension_name='date'))],
+                )
+                return [{
+                    'active_users': int(row.metric_values[0].value),
+                    'views': int(row.metric_values[1].value),
+                    'key_events': int(float(row.metric_values[2].value)),
+                    'event_count': int(row.metric_values[3].value),
+                } for row in report.rows]
+
+            cur_totals = totals_for(start_date, end_date)
+            prev_totals = totals_for(prev_start.isoformat(), prev_end.isoformat())
+            cur_daily = daily_for(start_date, end_date)
+            prev_daily = daily_for(prev_start.isoformat(), prev_end.isoformat())
+
+            def pct_change(cur, prev):
+                if prev == 0:
+                    return 0.0 if cur == 0 else 100.0
+                return round((cur - prev) / prev * 100, 1)
+
+            metrics_out = {
+                key: {'value': cur_totals[key], 'change_pct': pct_change(cur_totals[key], prev_totals[key])}
+                for key in cur_totals
+            }
+
+            return {
+                'metrics': metrics_out,
+                'daily': [{'day': i + 1, **row} for i, row in enumerate(cur_daily)],
+                'daily_previous': [{'day': i + 1, **row} for i, row in enumerate(prev_daily)],
+            }
+
+        return self._cached(f'ga4:home_snapshot:{integration.ga4_property_id}:{start_date}:{end_date}', fetch)
+
     def get_traffic_metrics(self, start_date: str, end_date: str) -> dict:
         integration = self._require_selection()
 

@@ -87,6 +87,19 @@ def google_disconnect(request):
 
 @api_view(['GET'])
 @permission_classes([IsAuthenticated, has_permission('analytics', 'view')])
+def home_snapshot(request):
+    from_str, to_str = _date_range(request)
+    try:
+        return ApiResponse(message='Home snapshot retrieved', data=_svc.get_home_snapshot(from_str, to_str))
+    except GoogleNotConnectedError as e:
+        return ApiResponse(message=str(e), errors=str(e), status_code=400)
+    except Exception as e:
+        logger.exception('Failed to fetch GA4 home snapshot')
+        return ApiResponse(message='Failed to fetch home snapshot', errors=str(e), status_code=502)
+
+
+@api_view(['GET'])
+@permission_classes([IsAuthenticated, has_permission('analytics', 'view')])
 def traffic_metrics(request):
     from_str, to_str = _date_range(request)
     try:
