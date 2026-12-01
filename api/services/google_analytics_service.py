@@ -378,18 +378,10 @@ class GoogleAnalyticsService:
 
         return self._cached(f'ga4:traffic:{integration.ga4_property_id}:{start_date}:{end_date}', fetch)
 
-    # ─── Realtime (last ~30 min, GA4's own window) ─────────────────────────
-    # GA4's Realtime API has its own, much stricter hourly token quota,
-    # separate from the regular Reporting API — 5 separate run_realtime_report
-    # calls per fetch meant a 10s cache against a 15s frontend poll interval
-    # was bypassing the cache on nearly every single poll (cache expired
-    # just before the next poll almost every time), burning through that
-    # quota (~1,200 real GA4 calls/hour from a single open tab) and causing
-    # 429 "Exhausted property tokens" errors. The cache is shared across
-    # every admin/tab (keyed only by property id, not per-user), so a longer
-    # TTL here doesn't mean a slower per-user poll — see pollingInterval in
-    # the frontend, which is now comfortably longer than this.
-    REALTIME_CACHE_TIMEOUT = 60
+    # ─── Realtime (last ~30 min, GA4's own window — not cached beyond a few
+    # seconds, since the whole point is "right now") ────────────────────────
+
+    REALTIME_CACHE_TIMEOUT = 10
 
     def get_realtime_metrics(self) -> dict:
         integration = self._require_selection()
