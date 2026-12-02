@@ -591,6 +591,52 @@ class OrderService:
         return order
 
     @transaction.atomic
+    def update_item_price(self, order: SalesOrder, item: SalesOrderItem, new_unit_price: Decimal, user: User) -> SalesOrder:
+        """Override an item's own locked-in unit_price after the order's
+        already been created — covers the common in-person case where the
+        actual price agreed with a customer differs from whatever it was
+        added at (negotiated higher/lower, rounded for a cash sale, etc).
+        Deliberately folded into the item's own price rather than a
+        separate order-level adjustment line, so it reads naturally on the
+        invoice instead of as an unexplained extra charge. Same gate as
+        update_item_quantity; never touches stock (quantity is unchanged)."""
+        if order.status not in ('PENDING', 'CONFIRMED'):
+            raise ValidationError({
+                'message_bn': 'শুধুমাত্র পেন্ডিং বা নিশ্চিত অর্ডারের দাম পরিবর্তন করা যায়',
+                'message_en': 'Price can only be changed on pending or confirmed orders',
+            })
+        if order.payment_status == 'PAID':
+            raise ValidationError({
+                'message_bn': 'পরিশোধিত অর্ডারের দাম পরিবর্তন করা যাবে না',
+                'message_en': 'Price cannot be changed on an already-paid order',
+            })
+        if new_unit_price < 0:
+            raise ValidationError({
+                'message_bn': 'সঠিক দাম দিন',
+                'message_en': 'Enter a valid price',
+            })
+
+        old_price = item.unit_price
+        if old_price == new_unit_price:
+            return order
+
+        # original_unit_price is what the invoice strikes through as "was
+        # this, now this" for a genuine product discount — overwriting it to
+        # match here too so a manual price override reads as one plain
+        # price, not as a (backwards-looking, confusing) discount/markup
+        # against the item's old catalog price.
+        item.unit_price          = new_unit_price
+        item.original_unit_price = new_unit_price
+        item.line_total          = new_unit_price * item.quantity
+        item.save(update_fields=['unit_price', 'original_unit_price', 'line_total'])
+
+        self._recalc_order_totals(order)
+        self._resync_order_item_journal(order)
+
+        logger.info(f'Order {order.order_number} item {item.id} price corrected: ৳{old_price} → ৳{new_unit_price} by {user.email}')
+        return order
+
+    @transaction.atomic
     def add_item(self, order: SalesOrder, product, quantity: Decimal, user: User, variant=None) -> SalesOrder:
         """Add a product to a not-yet-shipped order — same gate as
         update_item_quantity/delete_item. If the product (+ variant)'s

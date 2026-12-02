@@ -597,14 +597,31 @@ def update_order_item(request, pk, item_id):
     except order.items.model.DoesNotExist:
         return ApiResponse(message='Order item not found', errors='Not found', status_code=404)
 
-    try:
-        new_quantity = Decimal(str(request.data.get('quantity', '')))
-    except Exception:
-        return ApiResponse(message='Validation failed', errors='Invalid quantity', status_code=422)
+    has_quantity = 'quantity' in request.data
+    has_price    = 'unit_price' in request.data
+
+    if not has_quantity and not has_price:
+        return ApiResponse(message='Validation failed', errors='Nothing to update', status_code=422)
 
     try:
-        updated = _svc.update_item_quantity(order, item, new_quantity, request.user)
-        return ApiResponse(message='Quantity updated', data=SalesOrderSerializer(updated, context={'request': request}).data)
+        if has_quantity:
+            new_quantity = Decimal(str(request.data.get('quantity')))
+        if has_price:
+            new_unit_price = Decimal(str(request.data.get('unit_price')))
+    except Exception:
+        return ApiResponse(message='Validation failed', errors='Invalid quantity or price', status_code=422)
+
+    try:
+        updated = order
+        if has_quantity:
+            updated = _svc.update_item_quantity(order, item, new_quantity, request.user)
+        if has_price:
+            # Re-fetch — update_item_quantity (if it also ran above) already
+            # saved/recalculated the order, so this must act on the same
+            # in-memory item/order rather than stale pre-quantity-change state.
+            item = order.items.select_related('product').get(pk=item_id)
+            updated = _svc.update_item_price(order, item, new_unit_price, request.user)
+        return ApiResponse(message='Item updated', data=SalesOrderSerializer(updated, context={'request': request}).data)
     except Exception as e:
         logger.error(f'Update order item error: {e}', exc_info=True)
         return api_error(e)
