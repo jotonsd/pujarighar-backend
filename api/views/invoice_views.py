@@ -2,7 +2,7 @@ import base64
 import io
 import os
 import logging
-from decimal import Decimal
+from decimal import ROUND_CEILING, Decimal
 
 import qrcode
 from django.http import HttpResponse
@@ -72,11 +72,14 @@ def _qr_data_uri(url: str, center_logo: bool = False) -> str:
 
 
 def _fmt(value) -> str:
+    """Invoices never show decimal places — any fraction is rounded UP
+    (never down, so a customer is never shown less than what they actually
+    owe/paid) to the nearest whole taka."""
     try:
-        v = Decimal(str(value))
-        return f'{v:,.2f}'
+        v = Decimal(str(value)).quantize(Decimal('1'), rounding=ROUND_CEILING)
+        return f'{v:,.0f}'
     except Exception:
-        return '0.00'
+        return '0'
 
 
 PAGE_CSS = {
