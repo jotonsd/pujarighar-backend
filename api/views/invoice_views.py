@@ -647,12 +647,27 @@ def _build_draft_bill_html(data: dict, lang: str, page_size: str = 'A5') -> str:
     customer_address = data.get('customer_address') or ''
 
     rows_html = ''
+    product_discount = Decimal('0')
     for i, item in enumerate(data.get('items', []), 1):
         name = str(item.get('name') or '')
         variant_label = str(item.get('variant_label') or '')
         qty = item.get('qty', 0)
         unit_price = Decimal(str(item.get('unit_price', 0)))
         line_total = Decimal(str(item.get('line_total', 0)))
+        # original_unit_price is the item's pre-offer/discount base price
+        # (product.unit_price, or a variant's own price_override) — sent
+        # separately from unit_price (the already-discounted effective_price
+        # actually charged) so an active product/variant discount shows up
+        # here the same way it does on the real post-order invoice, instead
+        # of silently vanishing into a lower per-unit price with no
+        # indication a discount was ever applied.
+        orig_raw = item.get('original_unit_price')
+        orig_unit = Decimal(str(orig_raw)) if orig_raw is not None else unit_price
+        if orig_unit > unit_price:
+            product_discount += (orig_unit - unit_price) * Decimal(str(qty))
+            unit_cell = f'<s style="color:#bbb;">{_fmt(orig_unit)}</s> {_fmt(unit_price)}'
+        else:
+            unit_cell = _fmt(unit_price)
         variant_html = f'<div class="sub-item">{variant_label}</div>' if variant_label else ''
         row_class = 'row-alt' if i % 2 == 0 else ''
         rows_html += f"""
@@ -660,25 +675,31 @@ def _build_draft_bill_html(data: dict, lang: str, page_size: str = 'A5') -> str:
             <td class="tc sl">{i}</td>
             <td>{name}{variant_html}</td>
             <td class="tc">{qty}</td>
-            <td class="tr">{_fmt(unit_price)}</td>
+            <td class="tr">{unit_cell}</td>
             <td class="tr">{_fmt(line_total)}</td>
         </tr>"""
 
     subtotal        = Decimal(str(data.get('subtotal', 0)))
-    discount_amount = Decimal(str(data.get('discount_amount', 0)))
+    manual_discount = Decimal(str(data.get('discount_amount', 0)))
+    discount_amount = product_discount + manual_discount
     delivery_charge = Decimal(str(data.get('delivery_charge', 0)))
     grand_total     = Decimal(str(data.get('grand_total', 0)))
 
-    totals_html = f"""
-        <tr class="tot-row">
-            <td class="tot-label">{t('সাবটোটাল', 'Subtotal')}</td>
-            <td class="tot-val">৳ {_fmt(subtotal)}</td>
-        </tr>"""
+    totals_html = ''
     if discount_amount > 0:
         totals_html += f"""
+        <tr class="tot-row">
+            <td class="tot-label">{t('পণ্য মূল্য', 'Product Total')}</td>
+            <td class="tot-val">৳ {_fmt(subtotal + product_discount)}</td>
+        </tr>
         <tr class="tot-row disc-row">
             <td class="tot-label">{t('ছাড়', 'Discount')}</td>
             <td class="tot-val">− ৳ {_fmt(discount_amount)}</td>
+        </tr>"""
+    totals_html += f"""
+        <tr class="tot-row">
+            <td class="tot-label">{t('সাবটোটাল', 'Subtotal')}</td>
+            <td class="tot-val">৳ {_fmt(subtotal - manual_discount)}</td>
         </tr>"""
     if delivery_charge > 0:
         totals_html += f"""
