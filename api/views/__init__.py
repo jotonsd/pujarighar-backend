@@ -72,7 +72,7 @@ from .review_views import (
     eligible_order_for_product,
     list_pending_reviews, approve_review, delete_review,
 )
-from .invoice_views import download_invoice
+from .invoice_views import download_invoice, generate_pos_draft_bill
 from .delivery_charge_views import get_delivery_charges, update_delivery_charges
 from .cashback_views import list_cashback_tiers, create_cashback_tier, update_cashback_tier, delete_cashback_tier
 from .supplier_views import (

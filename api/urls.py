@@ -147,6 +147,7 @@ urlpatterns = [
     path('orders/<uuid:pk>/items/<uuid:item_id>/update/', views.update_order_item, name='order-item-update'),
     path('orders/<uuid:pk>/items/<uuid:item_id>/delete/', views.delete_order_item, name='order-item-delete'),
     path('orders/<uuid:pk>/invoice/',            views.download_invoice,   name='order-invoice'),
+    path('orders/pos-draft-bill/',               views.generate_pos_draft_bill, name='pos-draft-bill'),
 
     # ─── Suppliers ────────────────────────────────────────────────────────────
     path('suppliers/',                                              views.list_suppliers,           name='supplier-list'),

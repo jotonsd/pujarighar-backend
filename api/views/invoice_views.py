@@ -14,6 +14,7 @@ from weasyprint import HTML as WeasyHTML
 from weasyprint.fonts import FontConfiguration
 
 from api.models import SalesOrder, SiteSetting
+from api.permissions import has_permission
 from api.utils.response import ApiResponse
 
 logger    = logging.getLogger(__name__)
@@ -625,6 +626,204 @@ def _build_thermal_html(order: SalesOrder, lang: str, is_admin: bool = False) ->
 
 </body>
 </html>"""
+
+
+def _build_draft_bill_html(data: dict, lang: str, page_size: str = 'A5') -> str:
+    """A draft/quote bill for whatever's currently in a POS cart — no
+    SalesOrder exists yet at this point, so this is a deliberately simpler,
+    standalone sibling of _build_html (no cashback/QR/package-sub-items,
+    none of which apply before an order is actually placed), reusing the
+    same fonts/page-size CSS so it reads as the same document family."""
+    isBn = lang == 'bn'
+
+    def t(bn: str, en: str) -> str:
+        return bn if isBn else en
+
+    from datetime import datetime
+    bill_date = datetime.now().strftime('%d %b %Y, %I:%M %p')
+
+    customer_name    = data.get('customer_name') or ''
+    customer_phone   = data.get('customer_phone') or ''
+    customer_address = data.get('customer_address') or ''
+
+    rows_html = ''
+    for i, item in enumerate(data.get('items', []), 1):
+        name = str(item.get('name') or '')
+        variant_label = str(item.get('variant_label') or '')
+        qty = item.get('qty', 0)
+        unit_price = Decimal(str(item.get('unit_price', 0)))
+        line_total = Decimal(str(item.get('line_total', 0)))
+        variant_html = f'<div class="sub-item">{variant_label}</div>' if variant_label else ''
+        row_class = 'row-alt' if i % 2 == 0 else ''
+        rows_html += f"""
+        <tr class="{row_class}">
+            <td class="tc sl">{i}</td>
+            <td>{name}{variant_html}</td>
+            <td class="tc">{qty}</td>
+            <td class="tr">{_fmt(unit_price)}</td>
+            <td class="tr">{_fmt(line_total)}</td>
+        </tr>"""
+
+    subtotal        = Decimal(str(data.get('subtotal', 0)))
+    discount_amount = Decimal(str(data.get('discount_amount', 0)))
+    delivery_charge = Decimal(str(data.get('delivery_charge', 0)))
+    grand_total     = Decimal(str(data.get('grand_total', 0)))
+
+    totals_html = f"""
+        <tr class="tot-row">
+            <td class="tot-label">{t('সাবটোটাল', 'Subtotal')}</td>
+            <td class="tot-val">৳ {_fmt(subtotal)}</td>
+        </tr>"""
+    if discount_amount > 0:
+        totals_html += f"""
+        <tr class="tot-row disc-row">
+            <td class="tot-label">{t('ছাড়', 'Discount')}</td>
+            <td class="tot-val">− ৳ {_fmt(discount_amount)}</td>
+        </tr>"""
+    if delivery_charge > 0:
+        totals_html += f"""
+        <tr class="tot-row">
+            <td class="tot-label">{t('ডেলিভারি চার্জ', 'Delivery Charge')}</td>
+            <td class="tot-val">৳ {_fmt(delivery_charge)}</td>
+        </tr>"""
+    totals_html += f"""
+        <tr class="grand-row">
+            <td class="tot-label"><b>{t('সর্বমোট', 'Grand Total')}</b></td>
+            <td class="tot-val grand-val">৳ {_fmt(grand_total)}</td>
+        </tr>"""
+
+    billing_html = ''
+    if customer_name or customer_phone or customer_address:
+        info_lines = ''
+        if customer_phone:
+            info_lines += f'{customer_phone}<br>'
+        if customer_address:
+            info_lines += customer_address
+        billing_html = f"""
+    <div class="billing">
+      <div class="bill-col">
+        <div class="bc-lbl">{t('গ্রাহক', 'Customer')}</div>
+        <div class="bc-name">{customer_name or t('—','—')}</div>
+        <div class="bc-info">{info_lines}</div>
+      </div>
+    </div>"""
+
+    return f"""<!DOCTYPE html>
+<html lang="{lang}">
+<head>
+<meta charset="utf-8">
+<style>
+  @font-face {{
+    font-family: 'NotoSansBengali';
+    src: url('{_FONT_URL}') format('truetype');
+  }}
+  {PAGE_CSS.get(page_size, PAGE_CSS['A5'])}
+  * {{ margin: 0; padding: 0; box-sizing: border-box; }}
+  body {{
+    font-family: 'NotoSansBengali', Arial, sans-serif;
+    font-size: 9.5pt;
+    color: #1c1c1c;
+    background: #fff;
+    padding: 5mm 8mm 4mm;
+  }}
+  {THERMAL_BODY_CSS if page_size == 'THERMAL' else WIDE_BODY_PADDING if page_size in ('A4', 'LETTER') else ''}
+  .hdr {{ display: flex; justify-content: space-between; align-items: center; padding-bottom: 2mm; border-bottom: 0.3mm dotted #aaa; margin-bottom: 2mm; }}
+  .hdr-shop img {{ height: 11mm; width: auto; object-fit: contain; display: block; }}
+  .hdr-inv {{ text-align: right; }}
+  .hdr-inv .iw {{ font-size: 16pt; font-weight: bold; letter-spacing: 0.5mm; color: #1c1c1c; line-height: 1; }}
+  .hdr-inv .in {{ font-size: 8.5pt; color: #888; margin-top: 1mm; }}
+  .billing {{ display: flex; gap: 5mm; margin-bottom: 2mm; border-top: 0.25mm dotted #aaa; border-bottom: 0.25mm dotted #aaa; padding: 1.5mm 0; }}
+  .bill-col {{ flex: 1; }}
+  .bill-col .bc-lbl {{ font-size: 7pt; text-transform: uppercase; letter-spacing: 0.4mm; color: #999; font-weight: bold; margin-bottom: 1mm; }}
+  .bill-col .bc-name {{ font-size: 10pt; font-weight: bold; color: #1c1c1c; margin-bottom: 0.5mm; }}
+  .bill-col .bc-info {{ font-size: 8.5pt; color: #555; line-height: 1.5; }}
+  .items-table {{ width: 100%; border-collapse: collapse; font-size: 8pt; margin-top: 2mm; }}
+  .items-table thead tr {{ border-top: 0.3mm dotted #aaa; border-bottom: 0.3mm dotted #aaa; }}
+  .items-table thead th {{ padding: 1mm 1.5mm; font-size: 7pt; font-weight: bold; text-transform: uppercase; letter-spacing: 0.2mm; color: #333; }}
+  .items-table tbody td {{ padding: 1mm 1.5mm; border-bottom: 0.2mm dotted #eee; vertical-align: top; }}
+  .sub-item {{ font-size: 7pt; color: #aaa; }}
+  .sl {{ font-size: 7pt; color: #bbb; }}
+  .tc {{ text-align: center; }}
+  .tr {{ text-align: right; }}
+  .totals-wrap {{ display: flex; justify-content: flex-end; margin-top: 3mm; }}
+  .totals-table-wrap {{ width: 60mm; }}
+  .totals-table {{ width: 100%; border-collapse: collapse; font-size: 8.5pt; }}
+  .tot-label {{ color: #666; padding: 0.8mm 0; }}
+  .tot-val {{ text-align: right; padding: 0.8mm 0; }}
+  .disc-row .tot-val {{ color: #b91c1c; }}
+  .grand-row {{ border-top: 0.4mm solid #1c1c1c; }}
+  .grand-row .tot-label, .grand-val {{ font-size: 11pt; font-weight: bold; padding-top: 1.5mm; }}
+  .draft-note {{ text-align: center; font-size: 7.5pt; color: #999; margin-top: 6mm; }}
+</style>
+</head>
+<body>
+  <div class="hdr">
+    <div class="hdr-shop"><img src="{_LOGO_URL}" alt="{SHOP_NAME_EN}"></div>
+    <div class="hdr-inv">
+      <div class="iw">{t('খসড়া বিল', 'DRAFT BILL')}</div>
+      <div class="in">{bill_date}</div>
+    </div>
+  </div>
+
+  {billing_html}
+
+  <table class="items-table">
+    <thead>
+      <tr>
+        <th class="tc">#</th>
+        <th>{t('পণ্য', 'Item')}</th>
+        <th class="tc">{t('পরিমাণ', 'Qty')}</th>
+        <th class="tr">{t('দাম', 'Price')}</th>
+        <th class="tr">{t('মোট', 'Total')}</th>
+      </tr>
+    </thead>
+    <tbody>
+      {rows_html}
+    </tbody>
+  </table>
+
+  <div class="totals-wrap">
+    <div class="totals-table-wrap">
+      <table class="totals-table">
+        {totals_html}
+      </table>
+    </div>
+  </div>
+
+  <div class="draft-note">
+    {t('এটি একটি খসড়া বিল — এখনো অর্ডার তৈরি হয়নি। এটি কোনো সরকারি/অফিসিয়াল রসিদ নয়।',
+       'This is a draft bill — no order has been placed yet. Not an official receipt.')}
+  </div>
+</body>
+</html>"""
+
+
+@api_view(['POST'])
+@permission_classes([IsAuthenticated, has_permission('pos', 'create')])
+def generate_pos_draft_bill(request):
+    """PDF for whatever's currently in the POS cart, BEFORE the order is
+    actually placed — no SalesOrder exists yet, so this takes the cart/
+    customer snapshot straight from the request body instead of looking
+    one up by id (see download_invoice, the equivalent for a real,
+    already-placed order)."""
+    lang = request.query_params.get('lang', 'bn')
+    disposition = request.query_params.get('disposition', 'inline')
+
+    allowed_sizes = {'A4', 'A5', 'LETTER', 'THERMAL'}
+    param_size = request.query_params.get('page_size', '').upper()
+    page_size = param_size if param_size in allowed_sizes else 'A5'
+
+    try:
+        html_str = _build_draft_bill_html(request.data, lang, page_size=page_size)
+        font_config = FontConfiguration()
+        pdf = WeasyHTML(string=html_str).write_pdf(font_config=font_config)
+    except Exception as e:
+        logger.error(f'POS draft bill PDF generation failed: {e}', exc_info=True)
+        return ApiResponse(message='PDF generation failed', errors=str(e), status_code=500)
+
+    response = HttpResponse(pdf, content_type='application/pdf')
+    response['Content-Disposition'] = f'{disposition}; filename="draft-bill.pdf"'
+    return response
 
 
 @api_view(['GET'])
