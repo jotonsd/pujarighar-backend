@@ -794,7 +794,7 @@ class GoogleAnalyticsService:
                 if audit.get('scoreDisplayMode') != 'binary' or audit.get('score') == 1:
                     continue
                 issues.append({'title': audit.get('title', ref['id']), 'description': audit.get('description', '')})
-            failing_issues[key] = issues[:10]
+            failing_issues[key] = issues
 
         if scores['seo'] is None:
             return {'available': False, 'reason': 'no_score_returned'}
@@ -805,10 +805,38 @@ class GoogleAnalyticsService:
             if metric_id in audits and 'displayValue' in audits[metric_id]
         }
 
+        # Performance's own "Opportunities"/"Diagnostics" sections (the ones
+        # shown in Lighthouse's own report UI) — these are numeric/"metric
+        # savings" audits, not binary pass/fail, so the failing_issues loop
+        # above (scoreDisplayMode == 'binary' only) always skipped them
+        # entirely. This is exactly the actionable detail (redirect time,
+        # server response time, render-blocking resources, unused JS,
+        # main-thread work, etc.) an admin needs to actually act on a low
+        # Performance score, rather than just seeing the bare number.
+        opportunities = []
+        for ref in categories.get('performance', {}).get('auditRefs', []):
+            if ref.get('group') not in ('load-opportunities', 'diagnostics'):
+                continue
+            audit = audits.get(ref['id'], {})
+            if audit.get('score') == 1:
+                continue
+            savings_ms = audit.get('details', {}).get('overallSavingsMs')
+            opportunities.append({
+                'id': ref['id'],
+                'title': audit.get('title', ref['id']),
+                'description': audit.get('description', ''),
+                'display_value': audit.get('displayValue') or '',
+                'savings_ms': round(savings_ms) if savings_ms is not None else None,
+            })
+        # Biggest savings first; audits with no estimated savings (most
+        # diagnostics) sort after the ones that do.
+        opportunities.sort(key=lambda o: (o['savings_ms'] is None, -(o['savings_ms'] or 0)))
+
         return {
             'available': True,
             'strategy': strategy,
             'scores': scores,
             'failing_issues': failing_issues,
             'lab_metrics': lab_metrics,
+            'opportunities': opportunities,
         }
