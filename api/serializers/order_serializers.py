@@ -1,5 +1,6 @@
 from decimal import Decimal
 from django.conf import settings
+from django.db.models import Sum
 from rest_framework import serializers
 from api.models import SalesOrder, SalesOrderItem, OrderStatusLog, DeliveryAssignment, User, Product
 
@@ -166,6 +167,7 @@ class SalesOrderSerializer(serializers.ModelSerializer):
     courier_consignment = serializers.SerializerMethodField()
     exchanges           = serializers.SerializerMethodField()
     exchanged_from       = serializers.SerializerMethodField()
+    net_profit          = serializers.SerializerMethodField()
 
     class Meta:
         model  = SalesOrder
@@ -179,10 +181,43 @@ class SalesOrderSerializer(serializers.ModelSerializer):
             'subtotal', 'discount_amount', 'tax_amount', 'delivery_charge', 'estimated_weight_kg', 'gateway_charge_amount', 'grand_total', 'cashback_amount', 'cashback_used',
             'promo_code_used', 'mobile_app_discount_amount', 'first_order_discount_amount',
             'notes_bn', 'notes_en',
-            'items', 'delivery', 'courier_consignment', 'exchanges', 'exchanged_from',
+            'items', 'delivery', 'courier_consignment', 'exchanges', 'exchanged_from', 'net_profit',
             'created_at', 'updated_at',
         ]
         read_only_fields = ['id', 'order_number', 'created_at', 'updated_at']
+
+    def get_net_profit(self, obj):
+        # Admin-only figure — this is this one order's own margin (what's
+        # left of its subtotal after what it actually cost us: COGS + the
+        # real delivery expense we paid out + any payment-gateway fee),
+        # never exposed to the customer themselves or to WAREHOUSE/DELIVERY
+        # staff who can also reach this same serializer for their own
+        # scoped order views.
+        request = self.context.get('request')
+        user = getattr(request, 'user', None)
+        if not user or not user.is_authenticated or user.role.code != 'ADMIN':
+            return None
+
+        from api.models import JournalLine
+
+        cogs = sum(
+            (item.product.cost_price * item.quantity for item in obj.items.select_related('product')),
+            Decimal('0'),
+        )
+        # Real cost paid out for this order's delivery (courier fee, or the
+        # self-delivery pass-through to a rider) — posted as its own EXPENSE
+        # journal entry against this order, separate from delivery_charge
+        # (what the CUSTOMER was charged) — see courier_service.py's
+        # _post_delivery_expense_if_needed and order_service.py's
+        # _create_self_delivery_expense_journal.
+        delivery_expense = JournalLine.objects.filter(
+            journal_entry__reference_type='EXPENSE',
+            journal_entry__reference_id=obj.id,
+            account__code__in=('6500', '6550'),
+        ).aggregate(d=Sum('debit'))['d'] or Decimal('0')
+
+        gateway_charge = obj.gateway_charge_amount or Decimal('0')
+        return str(obj.subtotal - cogs - delivery_expense - gateway_charge)
 
     def get_status_label(self, obj):
         if obj.status == 'ASSIGNED':
