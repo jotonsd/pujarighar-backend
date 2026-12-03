@@ -1,4 +1,4 @@
-from decimal import Decimal
+from decimal import ROUND_CEILING, Decimal
 from django.conf import settings
 from django.db.models import Sum
 from rest_framework import serializers
@@ -216,16 +216,46 @@ class SalesOrderSerializer(serializers.ModelSerializer):
         # journal entry against this order, separate from delivery_charge
         # (what the CUSTOMER was charged) — see courier_service.py's
         # _post_delivery_expense_if_needed and order_service.py's
-        # _create_self_delivery_expense_journal.
-        delivery_expense = JournalLine.objects.filter(
+        # _create_self_delivery_expense_journal. That journal only exists
+        # once the order is actually assigned/delivered — for anything
+        # still PENDING/CONFIRMED/PACKED there's nothing posted yet, so
+        # without a fallback here the delivery charge the customer paid
+        # would show up as pure profit (it isn't — it's meant to just cover
+        # the courier, not pad the margin). Estimate it as the order's own
+        # delivery_charge until the real cost is known, since the common
+        # case (self-delivery, or a courier fee close to what's charged) is
+        # roughly a wash either way.
+        expense_lines = JournalLine.objects.filter(
             journal_entry__reference_type='EXPENSE',
             journal_entry__reference_id=obj.id,
             account__code__in=('6500', '6550'),
-        ).aggregate(d=Sum('debit'))['d'] or Decimal('0')
+        )
+        if expense_lines.exists():
+            # Already includes the real COD handling fee too (account 6550
+            # — see courier_service.py's _post_delivery_expense_if_needed),
+            # so there's nothing left to separately estimate below.
+            delivery_expense = expense_lines.aggregate(d=Sum('debit'))['d'] or Decimal('0')
+        else:
+            delivery_expense = obj.delivery_charge or Decimal('0')
+            # Mirror that same real COD fee here as an estimate — which
+            # provider actually ends up handling it isn't decided yet for
+            # an order not yet assigned to a courier, so average whichever
+            # providers are currently active as the best available guess
+            # (most shops only run one at a time, in which case this is
+            # just that one provider's own rate).
+            if obj.payment_method == 'COD' and obj.payment_status == 'UNPAID':
+                from api.models import CourierProvider
+                rates = list(CourierProvider.objects.filter(is_active=True).values_list('cod_fee_percent', flat=True))
+                if rates:
+                    avg_cod_fee_percent = sum(rates, Decimal('0')) / len(rates)
+                    delivery_expense += (obj.grand_total * avg_cod_fee_percent / 100).quantize(Decimal('0.01'))
 
         gateway_charge = obj.gateway_charge_amount or Decimal('0')
         tax = obj.tax_amount or Decimal('0')
-        return str(obj.grand_total - cogs - delivery_expense - gateway_charge - tax)
+        net_profit = obj.grand_total - cogs - delivery_expense - gateway_charge - tax
+        # Same "always ceil, never show a decimal" rule as invoices — see
+        # invoice_views.py's own _fmt — applied here too, consistently.
+        return str(net_profit.quantize(Decimal('1'), rounding=ROUND_CEILING))
 
     def get_status_label(self, obj):
         if obj.status == 'ASSIGNED':
