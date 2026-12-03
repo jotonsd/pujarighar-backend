@@ -1,5 +1,5 @@
 import logging
-from decimal import Decimal
+from decimal import ROUND_CEILING, Decimal
 
 import requests
 
@@ -45,7 +45,10 @@ class SteadfastCourierService(BaseCourierService):
             order.shipping_thana, order.shipping_district, order.shipping_post_code,
         ]
         address = ', '.join(p for p in address_parts if p)
-        cod_amount = order.grand_total if (order.payment_method == 'COD' and order.payment_status == 'UNPAID') else Decimal('0')
+        # Every amount in this codebase is ceiled, never floored/truncated —
+        # see pathao.py's own create_order for the same fix and why.
+        raw_amount = order.grand_total if (order.payment_method == 'COD' and order.payment_status == 'UNPAID') else Decimal('0')
+        cod_amount = int(raw_amount.quantize(Decimal('1'), rounding=ROUND_CEILING))
         items = order.items.select_related('product').all()
         item_description = ', '.join(
             (i.product_name_en or i.product_name_bn) for i in items

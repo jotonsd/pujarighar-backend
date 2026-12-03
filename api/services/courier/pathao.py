@@ -1,7 +1,7 @@
 import logging
 import time
 from datetime import timedelta
-from decimal import Decimal
+from decimal import ROUND_CEILING, Decimal
 
 import requests
 from django.utils import timezone
@@ -132,7 +132,14 @@ class PathaoCourierService(BaseCourierService):
             order.shipping_thana, order.shipping_district, order.shipping_post_code,
         ]
         address = ', '.join(p for p in address_parts if p)
-        amount_to_collect = order.grand_total if (order.payment_method == 'COD' and order.payment_status == 'UNPAID') else Decimal('0')
+        # Pathao's own `int(...)` used to TRUNCATE a decimal grand_total
+        # (e.g. 779.79 -> 779) instead of rounding up — a customer would
+        # then be shown/charged our own (correctly ceiled) 780 everywhere
+        # else, while the courier only collected/recorded 779. Every amount
+        # in this codebase is ceiled, never floored/truncated, so this must
+        # match.
+        raw_amount = order.grand_total if (order.payment_method == 'COD' and order.payment_status == 'UNPAID') else Decimal('0')
+        amount_to_collect = int(raw_amount.quantize(Decimal('1'), rounding=ROUND_CEILING))
         items = order.items.select_related('product').all()
         item_description = ', '.join(
             (i.product_name_en or i.product_name_bn) for i in items
@@ -153,7 +160,7 @@ class PathaoCourierService(BaseCourierService):
             'item_quantity': items.count() or 1,
             'item_weight': item_weight,
             'item_description': item_description,
-            'amount_to_collect': int(amount_to_collect),
+            'amount_to_collect': amount_to_collect,
         }
         result = self._request('POST', '/aladdin/api/v1/orders', json=payload)
         data = result.get('data', result)
