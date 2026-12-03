@@ -36,19 +36,32 @@ def detect_district_thana(address: str) -> dict:
     # ambiguity entirely.
     is_bn_input = any('ঀ' <= ch <= '৿' for ch in address)
     if is_bn_input:
+        # District/Thana/Post Code are plain text fields, not looked up
+        # against an id/list anywhere downstream (couriers just splice them
+        # into a free-text delivery address; the one place that pattern-
+        # matches on district — inside/outside-Dhaka delivery pricing —
+        # already checks for both "dhaka" and "ঢাকা"), so there's no
+        # correctness reason to force these to English when the admin's
+        # whole address is in Bengali.
         language_instruction = (
             'The input address is written in BENGALI. Your "formatted_address" '
             'reply MUST be entirely in Bengali script too — do NOT translate or '
             'transliterate it into English. Example of the expected style: '
             '"দুর্গা প্যালেস (মুন্সিপাড়া ঈদগাহ্‌ মাঠ সংলগ্ন), বাসা নং ১৩, রোড নং ৩, '
-            'মুন্সিপাড়া, রংপুর সদর, রংপুর".'
+            'মুন্সিপাড়া, রংপুর সদর, রংপুর". Likewise, "district", "thana", and '
+            '"post_code" in the JSON must ALSO be in Bengali (e.g. "ঢাকা" not '
+            '"Dhaka", "মিরপুর" not "Mirpur", "১২১৬" not "1216") — the standard '
+            'Bengali names/digits for Bangladesh districts, upazilas/thanas, '
+            'and postal codes, not a transliteration of the English spelling.'
         )
     else:
         language_instruction = (
             'The input address is written in ENGLISH. Your "formatted_address" '
             'reply MUST stay in English — do NOT translate it into Bengali. '
             'Example of the expected style: "Durga Palace, Ranirdigir Purbo '
-            'Para, Kandirpar, Cumilla".'
+            'Para, Kandirpar, Cumilla". Likewise, keep "district", "thana", and '
+            '"post_code" in English/standard digits too (e.g. "Dhaka", '
+            '"Mirpur", "1216").'
         )
 
     response = client.models.generate_content(
@@ -67,13 +80,9 @@ def detect_district_thana(address: str) -> dict:
             'area/village either — never pad it with things not in the input.\n\n'
             f'{language_instruction}\n\n'
             'Reply with ONLY compact JSON: {"district": "...", "thana": "...", '
-            '"post_code": "...", "formatted_address": "..."} — "district" and '
-            '"thana" themselves always use the standard English spelling (e.g. '
-            '"Dhaka", "Mirpur") regardless of the input/formatted_address '
-            'language, since those two feed separate District/Thana fields, '
-            'not the address text. Use the standard 4-digit Bangladesh postal '
-            'code for that thana if the address itself does not state one '
-            'explicitly. If any field truly cannot be determined, use an '
+            '"post_code": "...", "formatted_address": "..."}. Use the standard '
+            'postal code for that thana if the address itself does not state '
+            'one explicitly. If any field truly cannot be determined, use an '
             'empty string for it.\n\n'
             f'Address: {address[:500]}'
         ))])],
