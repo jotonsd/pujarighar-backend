@@ -664,12 +664,28 @@ class GoogleAnalyticsService:
 
         origin = self._normalize_origin(site_url)
 
-        try:
-            resp = requests.post(
+        def query(form_factor: str | None):
+            body = {'origin': origin}
+            if form_factor:
+                body['formFactor'] = form_factor
+            return requests.post(
                 f'https://chromeuxreport.googleapis.com/v1/records:queryRecord?key={api_key}',
-                json={'origin': origin, 'formFactor': 'PHONE'},
-                timeout=10,
+                json=body, timeout=10,
             )
+
+        try:
+            resp = query('PHONE')
+            is_all_devices = False
+            # CrUX buckets traffic by device before applying its minimum-
+            # sample threshold, so a site can clear that bar combined across
+            # all devices while still falling short on mobile specifically
+            # (and the same the other way for a desktop-heavy site) — fall
+            # back to the combined (no formFactor) record rather than
+            # leaving the admin staring at "not enough data" forever when
+            # real field data does exist, just not split out by device.
+            if resp.status_code == 404:
+                resp = query(None)
+                is_all_devices = True
         except requests.RequestException as e:
             logger.warning(f'CrUX API request failed: {e}')
             return {'available': False, 'reason': 'request_failed'}
@@ -694,6 +710,7 @@ class GoogleAnalyticsService:
 
         return {
             'available': True,
+            'is_all_devices': is_all_devices,
             'largest_contentful_paint': bucket_pct('largest_contentful_paint'),
             'interaction_to_next_paint': bucket_pct('interaction_to_next_paint'),
             'cumulative_layout_shift': bucket_pct('cumulative_layout_shift'),
