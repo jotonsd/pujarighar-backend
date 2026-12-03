@@ -656,5 +656,9 @@ def get_sales_report(request):
         'status':          request.query_params.get('status', ''),
         'payment_status':  request.query_params.get('payment_status', ''),
         'payment_method':  request.query_params.get('payment_method', ''),
+        # COGS/delivery-expense/profit are financial internals — same
+        # admin-only gate as SalesOrderSerializer.get_net_profit, just
+        # applied at the report level instead of per-order.
+        'include_profit':  request.user.role.code == 'ADMIN',
     })
     return ApiResponse(message='Sales report retrieved', data=data)

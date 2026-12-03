@@ -1,5 +1,5 @@
 import logging
-from decimal import Decimal
+from decimal import ROUND_CEILING, Decimal
 from django.db import transaction
 from django.db.models import DecimalField, Exists, F, OuterRef, Subquery, Sum, Value
 from django.db.models.functions import Coalesce
@@ -9,7 +9,7 @@ from api.models import (
     SalesOrder, SalesOrderItem, OrderStatusLog, DeliveryAssignment, User,
     StockMovement, Account, JournalEntry, JournalLine, Notification,
     ReferralBonus, SiteSetting, ProductPackageItem, DeliveryCharge,
-    Exchange, ExchangeItem, CashbackTier,
+    Exchange, ExchangeItem, CashbackTier, CourierProvider,
 )
 from api.utils.dates import local_day_start, local_day_end_exclusive
 from api.utils.order_number import generate_order_number
@@ -152,11 +152,51 @@ class OrderService:
         if params.get('status'):
             qs = qs.filter(status=params['status'])
 
+        orders = list(qs.order_by('-created_at'))
+        include_profit = bool(params.get('include_profit'))
+
+        cogs_by_order = {}
+        delivery_expense_by_order = {}
+        avg_cod_fee_percent = Decimal('0')
+        if include_profit and orders:
+            order_ids = [o.id for o in orders]
+
+            # One query for every order's COGS instead of one per order —
+            # mirrors SalesOrderSerializer.get_net_profit's per-item formula
+            # (quantity * product.cost_price), just grouped by order here.
+            cogs_by_order = {
+                row['order_id']: row['cogs'] or Decimal('0')
+                for row in SalesOrderItem.objects
+                    .filter(order_id__in=order_ids)
+                    .annotate(line_cost=F('quantity') * F('product__cost_price'))
+                    .values('order_id')
+                    .annotate(cogs=Sum('line_cost'))
+            }
+            # Same for the real posted delivery expense (account 6500/6550) —
+            # same accounts/journal shape get_net_profit reads per-order.
+            delivery_expense_by_order = {
+                row['journal_entry__reference_id']: row['total'] or Decimal('0')
+                for row in JournalLine.objects
+                    .filter(
+                        journal_entry__reference_type='EXPENSE',
+                        journal_entry__reference_id__in=order_ids,
+                        account__code__in=('6500', '6550'),
+                    )
+                    .values('journal_entry__reference_id')
+                    .annotate(total=Sum('debit'))
+            }
+            rates = list(CourierProvider.objects.filter(is_active=True).values_list('cod_fee_percent', flat=True))
+            if rates:
+                avg_cod_fee_percent = sum(rates, Decimal('0')) / len(rates)
+
         rows = []
         total_amount = Decimal('0')
-        for order in qs.order_by('-created_at'):
+        total_cogs = Decimal('0')
+        total_delivery_expense = Decimal('0')
+        total_profit = Decimal('0')
+        for order in orders:
             total_amount += order.grand_total
-            rows.append({
+            row = {
                 'id': str(order.id),
                 'date': order.created_at.isoformat(),
                 'order_number': order.order_number,
@@ -174,13 +214,44 @@ class OrderService:
                 'discount_amount': str(order.discount_amount),
                 'delivery_charge': str(order.delivery_charge),
                 'grand_total': str(order.grand_total),
-            })
+            }
 
-        return {
+            if include_profit:
+                cogs = cogs_by_order.get(order.id, Decimal('0'))
+                if order.id in delivery_expense_by_order:
+                    # Already includes the real COD fee too (account 6550).
+                    delivery_expense = delivery_expense_by_order[order.id]
+                else:
+                    delivery_expense = order.delivery_charge or Decimal('0')
+                    if order.payment_method == 'COD' and order.payment_status == 'UNPAID' and avg_cod_fee_percent:
+                        delivery_expense += (order.grand_total * avg_cod_fee_percent / 100).quantize(Decimal('0.01'))
+
+                gateway_charge = order.gateway_charge_amount or Decimal('0')
+                tax = order.tax_amount or Decimal('0')
+                profit = order.grand_total - cogs - delivery_expense - gateway_charge - tax
+
+                total_cogs += cogs
+                total_delivery_expense += delivery_expense
+                total_profit += profit
+
+                row['cogs'] = str(cogs)
+                row['delivery_expense'] = str(delivery_expense)
+                # Always ceil, never show a decimal — same convention as
+                # invoices and the single-order net_profit field.
+                row['net_profit'] = str(profit.quantize(Decimal('1'), rounding=ROUND_CEILING))
+
+            rows.append(row)
+
+        result = {
             'rows': rows,
             'total_orders': len(rows),
             'total_amount': str(total_amount),
         }
+        if include_profit:
+            result['total_cogs'] = str(total_cogs)
+            result['total_delivery_expense'] = str(total_delivery_expense)
+            result['total_profit'] = str(total_profit.quantize(Decimal('1'), rounding=ROUND_CEILING))
+        return result
 
     def find_recent_shipping_by_phone(self, phone: str) -> SalesOrder | None:
         """POS auto-fill fallback for repeat guest customers — lookup_user_by_phone
