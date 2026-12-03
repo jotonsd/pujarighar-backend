@@ -163,7 +163,25 @@ def _strip_stopwords(text: str) -> str:
     return ' '.join(kept)
 
 
-def _find_products(query: str, limit: int = 8) -> list:
+def _within_price(p, min_price, max_price) -> bool:
+    """Filters on the same effective_price _search_products already shows
+    the customer, so a "show me the price-filtered ones" result can never
+    disagree with what's displayed on each product's own card. Added after
+    a customer asked for items under a price and got results well above it
+    — search_products previously had no price parameter at all, so the
+    constraint only ever lived in the model's own (unreliable) text reply,
+    never in the actual query."""
+    if min_price is None and max_price is None:
+        return True
+    price = p.effective_price
+    if min_price is not None and price < Decimal(str(min_price)):
+        return False
+    if max_price is not None and price > Decimal(str(max_price)):
+        return False
+    return True
+
+
+def _find_products(query: str, limit: int = 8, min_price=None, max_price=None) -> list:
     # Product names here are often long/compound (e.g. "পিতলের গণেশ ঠাকুর – ৫
     # ইঞ্চি | ১০০০ গ্রাম" — material + subject + size + weight all in one
     # field), so a literal substring match on the FULL query string misses
@@ -286,6 +304,7 @@ def _find_products(query: str, limit: int = 8) -> list:
         )
         fuzzy.sort(key=lambda p: -score_by_id.get(p.id, 0))
         logger.info(f'Support chat product search: exact match failed, fuzzy match used for {query!r}')
+        fuzzy = [p for p in fuzzy if _within_price(p, min_price, max_price)]
         return fuzzy[:limit]
 
     # Inverse-document-frequency weighting: a query word that appears on
@@ -330,7 +349,17 @@ def _find_products(query: str, limit: int = 8) -> list:
         return score
 
     scored = [(relevance(p), p) for p in candidates]
-    best_score = max(score for score, _ in scored)
+    # When a price range was given, pick the best-matching TIER among only
+    # the in-budget candidates — computing best_score over the full
+    # (price-unaware) list first could crown an over-budget product as the
+    # top match, wrongly excluding cheaper-but-still-relevant products that
+    # scored only slightly lower purely because best_score itself was
+    # inflated by something outside the requested range.
+    priced = [(s, p) for s, p in scored if _within_price(p, min_price, max_price)]
+    scope = priced if (min_price is not None or max_price is not None) else scored
+    if not scope:
+        return []
+    best_score = max(score for score, _ in scope)
     # Keep only the best-matching tier, not everything that shares even one
     # generic word — e.g. searching "beguni khati kotton dress" (purple pure
     # cotton dress) was returning EVERY color variant of the same base dress,
@@ -338,11 +367,12 @@ def _find_products(query: str, limit: int = 8) -> list:
     # also matches "beguni", so only it (and anything else tied with it)
     # should surface, not every same-word sibling product. Float scores now
     # (from the IDF weighting), so compare with a small tolerance.
-    return [p for score, p in scored if score >= best_score - 1e-6][:limit]
+    filtered = [p for score, p in scope if score >= best_score - 1e-6]
+    return filtered[:limit]
 
 
-def _search_products(query: str) -> dict:
-    products = _find_products(query)
+def _search_products(query: str, min_price=None, max_price=None) -> dict:
+    products = _find_products(query, min_price=min_price, max_price=max_price)
     results = []
     for p in products:
         # AI_CHATBOT is its own order source, distinct from MOBILE_APP/
@@ -1113,10 +1143,17 @@ _FUNCTION_DECLARATIONS = [
     types.FunctionDeclaration(
         name='search_products',
         description="Search the live product catalog by name or description keywords. Returns "
-            "current price, any active discount, and stock status.",
+            "current price, any active discount, and stock status. ALWAYS pass min_price/max_price "
+            "when the customer states a budget or price range (e.g. \"under 200 taka\", \"500-1000 "
+            "টাকার মধ্যে\") — never rely on filtering the results yourself in your reply text, since "
+            "the product cards shown to the customer come straight from this tool's own results.",
         parameters={
             'type': 'object',
-            'properties': {'query': {'type': 'string', 'description': 'Product name or keyword to search for'}},
+            'properties': {
+                'query': {'type': 'string', 'description': 'Product name or keyword to search for'},
+                'min_price': {'type': 'number', 'description': 'Lowest acceptable price in taka, if the customer gave one (omit if no lower bound)'},
+                'max_price': {'type': 'number', 'description': 'Highest acceptable price in taka, if the customer gave one (e.g. "under 200" -> 200; omit if no upper bound)'},
+            },
             'required': ['query'],
         },
     ),
