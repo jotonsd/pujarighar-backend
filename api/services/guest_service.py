@@ -6,7 +6,7 @@ from django.db import transaction
 from rest_framework.exceptions import ValidationError
 from api.models import (
     DeliveryCharge, SalesOrder, SalesOrderItem, OrderStatusLog,
-    StockMovement, ProductPackageItem,
+    StockMovement, ProductPackageItem, Product, ProductVariant,
     Account, JournalEntry, JournalLine,
     User, Notification, PaymentMethod, SiteSetting, PendingCheckout,
 )
@@ -310,8 +310,25 @@ class GuestCheckoutService:
         return User.objects.filter(role__code='ADMIN').first()
 
     def _validate_stock(self, product, quantity: Decimal, variant=None) -> None:
+        # select_for_update() locks the Product/ProductVariant ROW itself
+        # (stock_on_hand is an aggregate over StockMovement rows, not a
+        # column on this row — locking it doesn't lock those movements
+        # directly). That's enough to serialize concurrent checkouts ONLY
+        # because every writer for this product/variant goes through this
+        # same method, in the same @transaction.atomic block, before ever
+        # creating a StockMovement (see checkout()/initiate_online_checkout()
+        # above) — a second concurrent transaction's own select_for_update()
+        # here blocks until the first commits (releasing the lock), so its
+        # subsequent stock_on_hand read correctly sees the first
+        # transaction's already-committed deduction instead of a stale
+        # pre-deduction count. Without this, two checkouts for the last unit
+        # could both read "1 in stock" and both pass.
         if product.is_package:
             for pi in ProductPackageItem.objects.filter(package=product).select_related('component', 'component_variant'):
+                if pi.component_variant_id:
+                    ProductVariant.objects.select_for_update().get(pk=pi.component_variant_id)
+                else:
+                    Product.objects.select_for_update().get(pk=pi.component_id)
                 target = pi.component_variant if pi.component_variant else pi.component
                 if target.stock_on_hand < pi.quantity * quantity:
                     raise ValidationError({
@@ -319,6 +336,10 @@ class GuestCheckoutService:
                         'message_en': f'{pi.component.name_en}: Insufficient stock',
                     })
         else:
+            if variant:
+                ProductVariant.objects.select_for_update().get(pk=variant.pk)
+            else:
+                Product.objects.select_for_update().get(pk=product.pk)
             target = variant if variant else product
             if target.stock_on_hand < quantity:
                 raise ValidationError({

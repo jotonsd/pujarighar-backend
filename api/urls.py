@@ -244,6 +244,7 @@ urlpatterns = [
     path('discounts/bulk-create/',          views.bulk_create_discount, name='discount-bulk-create'),
     path('discounts/<uuid:pk>/toggle/',     views.toggle_discount,  name='discount-toggle'),
     path('discounts/<uuid:pk>/update/',     views.update_discount,  name='discount-update'),
+    path('discounts/bulk-update/',          views.bulk_update_discount, name='discount-bulk-update'),
     path('discounts/<uuid:pk>/delete/',     views.delete_discount,  name='discount-delete'),
     path('discounts/bulk-delete/',          views.bulk_delete_discount, name='discount-bulk-delete'),
 

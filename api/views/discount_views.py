@@ -145,6 +145,44 @@ def delete_discount(request, pk):
         return ApiResponse(message="Not found", errors="Not found", status_code=404)
 
 
+@api_view(['PATCH'])
+@permission_classes([IsAuthenticated, has_permission('discounts', 'edit')])
+def bulk_update_discount(request):
+    """Applies the same partial field changes to several discounts at once
+    — e.g. extending the end_date or switching scope on a batch picked from
+    the list page — mirroring bulk_create_discount's per-item validation
+    loop so one invalid discount_value among the batch doesn't block the
+    rest from updating."""
+    ids = request.data.get('ids')
+    if not ids or not isinstance(ids, list):
+        return ApiResponse(
+            message="Validation failed",
+            errors={'ids': 'Provide a non-empty list of discount IDs'},
+            status_code=422,
+        )
+
+    fields = {k: request.data.get(k) for k in ('discount_type', 'discount_value', 'scope', 'free_delivery', 'note', 'is_active', 'start_date', 'end_date') if k in request.data}
+    if not fields:
+        return ApiResponse(message="Validation failed", errors={'fields': 'Provide at least one field to update'}, status_code=422)
+
+    discounts = list(Discount.objects.filter(id__in=ids))
+    updated, errors = [], {}
+    for discount in discounts:
+        s = DiscountSerializer(discount, data=fields, partial=True, context={'request': request})
+        if s.is_valid():
+            s.save()
+            updated.append(discount)
+        else:
+            errors[str(discount.id)] = s.errors
+
+    return ApiResponse(
+        message=f"{len(updated)} discount(s) updated" + (f", {len(errors)} failed" if errors else ""),
+        data=DiscountSerializer(updated, many=True, context={'request': request}).data,
+        errors=errors or None,
+        status_code=200 if updated else 422,
+    )
+
+
 @api_view(['POST'])
 @permission_classes([IsAuthenticated, has_permission('discounts', 'delete')])
 def bulk_delete_discount(request):

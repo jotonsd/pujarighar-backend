@@ -5,7 +5,7 @@ from decimal import Decimal
 from django.db import transaction
 from rest_framework.exceptions import ValidationError
 from api.models import (
-    Cart, CashbackTier, DeliveryCharge, SalesOrder, SalesOrderItem, OrderStatusLog,
+    Cart, CashbackTier, DeliveryCharge, Product, ProductVariant, SalesOrder, SalesOrderItem, OrderStatusLog,
     StockMovement, ProductPackageItem,
     ShippingAddress, Notification, SiteSetting, PaymentMethod, PendingCheckout,
 )
@@ -320,8 +320,17 @@ class CheckoutService:
         }
 
     def _validate_stock(self, product, quantity: Decimal, variant=None) -> None:
+        # select_for_update() locks the Product/ProductVariant ROW itself —
+        # see guest_service.py's own _validate_stock (same fix, same
+        # reasoning) for why this is what actually serializes concurrent
+        # checkouts for the last unit of stock, instead of two transactions
+        # both reading the same stale pre-deduction aggregate.
         if product.is_package:
             for pi in ProductPackageItem.objects.filter(package=product).select_related('component', 'component_variant'):
+                if pi.component_variant_id:
+                    ProductVariant.objects.select_for_update().get(pk=pi.component_variant_id)
+                else:
+                    Product.objects.select_for_update().get(pk=pi.component_id)
                 needed = pi.quantity * quantity
                 target = pi.component_variant if pi.component_variant else pi.component
                 if target.stock_on_hand < needed:
@@ -330,6 +339,10 @@ class CheckoutService:
                         'message_en': f'{pi.component.name_en}: Insufficient stock',
                     })
         else:
+            if variant:
+                ProductVariant.objects.select_for_update().get(pk=variant.pk)
+            else:
+                Product.objects.select_for_update().get(pk=product.pk)
             target = variant if variant else product
             if target.stock_on_hand < quantity:
                 raise ValidationError({

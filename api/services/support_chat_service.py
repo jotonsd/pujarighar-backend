@@ -1,16 +1,20 @@
+import hashlib
 import logging
 import re
+from datetime import timedelta
 from decimal import Decimal
 from difflib import SequenceMatcher
 
 import avro
 import requests
 from django.conf import settings as django_settings
+from django.core.cache import cache
 from django.db.models import Case, IntegerField, Q, Value, When
+from django.utils import timezone
 from google import genai
 from google.genai import types
 
-from api.models import BlogPost, CashbackTier, DeliveryCharge, Product, SiteSetting
+from api.models import BlogPost, CashbackTier, DeliveryCharge, Product, SalesOrder, SiteSetting
 from api.services.sms_service import _normalize_bd_phone
 
 logger = logging.getLogger(__name__)
@@ -223,7 +227,9 @@ def _find_products(query: str, limit: int = 8) -> list:
         Product.objects.filter(is_active=True)
         .filter(word_filter)
         .annotate(match_score=match_score)
-        .select_related('category').prefetch_related('images')
+        .select_related('category').prefetch_related(
+            'images', 'variants__attribute_values__attribute_value__attribute_type',
+        )
         .distinct().order_by('-match_score')[:50]
     )
 
@@ -274,7 +280,9 @@ def _find_products(query: str, limit: int = 8) -> list:
         score_by_id = dict((pid, s) for s, pid in scored)
         fuzzy = list(
             Product.objects.filter(id__in=winner_ids)
-            .select_related('category').prefetch_related('images')
+            .select_related('category').prefetch_related(
+                'images', 'variants__attribute_values__attribute_value__attribute_type',
+            )
         )
         fuzzy.sort(key=lambda p: -score_by_id.get(p.id, 0))
         logger.info(f'Support chat product search: exact match failed, fuzzy match used for {query!r}')
@@ -431,27 +439,129 @@ _DHAKA_DISTRICTS = {'dhaka', 'ঢাকা'}
 
 def _serialize_candidate(p) -> dict:
     p._channel = 'AI_CHATBOT'
+    original = p.original_price
+    effective = p.effective_price
+    discount_percent = None
+    if original > 0 and effective < original:
+        discount_percent = str((Decimal('100') * (1 - effective / original)).quantize(Decimal('0.1')))
     product_images = list(p.images.all())
     first_image = product_images[0] if product_images else None
     return {
         'product_id': str(p.id),
+        'variant_id': None,
         'name_bn': p.name_bn,
         'name_en': p.name_en,
-        'price': str(p.effective_price),
+        'price': str(effective),
+        'original_price': str(original) if discount_percent else None,
+        'discount_percent': discount_percent,
+        'in_stock': p.stock_on_hand > 0,
         'image_url': f'{django_settings.BACKEND_URL}{first_image.image.url}' if first_image else None,
+    }
+
+
+def _active_variants(product) -> list:
+    # `.all()` (not a fresh `.filter(is_active=True)` query) so this reuses
+    # the `variants__...` prefetch_related already set up in _find_products
+    # — a fresh filter() call would bypass the prefetch cache and re-hit the
+    # DB once per product.
+    return [v for v in product.variants.all() if v.is_active]
+
+
+def _variant_label_word_sets(variant) -> tuple:
+    # bn/en kept SEPARATE (not unioned into one set) — a query written
+    # purely in one language (e.g. English "...Red") would otherwise never
+    # satisfy a combined bn+en subset check, since the label's bn words
+    # ("লাল") are never going to appear in an English query at all.
+    return _word_set(variant.label(True)), _word_set(variant.label(False))
+
+
+def _resolve_variant_for_query(product, query: str, active_variants: list):
+    """Decides which ProductVariant (if any) a free-text product_query
+    refers to. Returns (variant_or_None, ambiguous: bool):
+    - (None, False): product has no variants (or exactly one) — use it
+      directly, product-level price/stock is correct as-is.
+    - (variant, False): exactly one variant's full label (e.g. "Gold, 6"),
+      in either language, is contained in the query — mirrors the system
+      prompt's own existing guidance that a customer's color/size words
+      should narrow the match.
+    - (None, True): product has multiple variants and the query didn't
+      clearly pick one — caller must disambiguate, never guess (that's the
+      actual bug being fixed: silently defaulting to the cheapest variant)."""
+    if len(active_variants) <= 1:
+        return (active_variants[0] if active_variants else None), False
+    query_words = _word_set(query)
+    matches = []
+    for v in active_variants:
+        bn_words, en_words = _variant_label_word_sets(v)
+        if (bn_words and bn_words <= query_words) or (en_words and en_words <= query_words):
+            matches.append(v)
+    if len(matches) == 1:
+        return matches[0], False
+    return None, True
+
+
+def _variant_image_url(product, variant, product_images: list) -> str | None:
+    """A variant whose distinguishing attribute matches the product's own
+    visual_attribute_type (almost always Color) gets its matching photo,
+    mirroring the website's VariantSelectModal image-swap logic — falls
+    back to the product's first photo otherwise, same as every other
+    candidate/preview image in this file."""
+    visual_type_id = product.visual_attribute_type_id
+    if visual_type_id:
+        own_value = next(
+            (av.attribute_value for av in variant.attribute_values.all()
+             if av.attribute_value.attribute_type_id == visual_type_id),
+            None,
+        )
+        if own_value:
+            match = next((img for img in product_images if img.visual_value_id == own_value.id), None)
+            if match:
+                return match.image.url
+    return product_images[0].image.url if product_images else None
+
+
+def _serialize_variant_candidate(product, variant, product_images: list) -> dict:
+    # The variant label is folded directly into name_bn/name_en (not just a
+    # separate field) because clicking a candidate card in the chat widget
+    # re-sends THIS TEXT as the customer's next message (see
+    # SupportChatWidget.tsx's handleSelectCandidate) — the whole pipeline is
+    # text-driven, there's no structured "candidate id" round-trip. Folding
+    # the label in means _resolve_variant_for_query reliably re-resolves it
+    # (the label's own words are now guaranteed present in the query),
+    # instead of bouncing back into the same disambiguation forever.
+    product._channel = 'AI_CHATBOT'
+    base = variant.price_override if variant.price_override is not None else product.unit_price
+    effective = variant.effective_price
+    discount_percent = None
+    if base > 0 and effective < base:
+        discount_percent = str((Decimal('100') * (1 - effective / base)).quantize(Decimal('0.1')))
+    label_bn = variant.label(True)
+    label_en = variant.label(False)
+    image_url = _variant_image_url(product, variant, product_images)
+    return {
+        'product_id': str(product.id),
+        'variant_id': str(variant.id),
+        'name_bn': f'{product.name_bn} | {label_bn}' if label_bn else product.name_bn,
+        'name_en': f'{product.name_en} | {label_en}' if label_en else product.name_en,
+        'price': str(effective),
+        'original_price': str(base) if discount_percent else None,
+        'discount_percent': discount_percent,
+        'in_stock': variant.stock_on_hand > 0,
+        'image_url': f'{django_settings.BACKEND_URL}{image_url}' if image_url else None,
     }
 
 
 def _resolve_order_items(items: list):
     """Resolves each {'product_query', 'quantity'} entry to a real (Product,
-    qty) pair, or returns an error. Shared by propose_order (preview only, no
-    DB writes) and create_order (the real thing) so both agree on exactly
-    which product an ambiguous or fuzzy query resolves to.
+    qty, variant_or_None) triple, or returns an error. Shared by propose_order
+    (preview only, no DB writes) and create_order (the real thing) so both
+    agree on exactly which product (and variant) an ambiguous or fuzzy query
+    resolves to.
 
     Returns (resolved, error_message, candidates) — candidates is a list of
-    brief product dicts (product_id, name, price, image) the frontend can
-    render as clickable options, populated only when error_message is an
-    ambiguous-match error; None otherwise."""
+    brief product/variant dicts (product_id, variant_id, name, price, image)
+    the frontend can render as clickable options, populated only when
+    error_message is an ambiguous-match error; None otherwise."""
     if not items:
         return None, 'At least one product is required to place an order.', None
     resolved = []
@@ -471,23 +581,39 @@ def _resolve_order_items(items: list):
                 f'one, do not re-list the product names yourself.',
                 [_serialize_candidate(p) for p in matches],
             )
+        product = matches[0]
+        active_variants = _active_variants(product)
+        variant, ambiguous = _resolve_variant_for_query(product, product_query, active_variants)
+        if ambiguous:
+            product_images = list(product.images.all())
+            return (
+                None,
+                f'"{product_query}" matches "{product.name_en or product.name_bn}", which has '
+                f'multiple variants (e.g. different colors/sizes). The customer has already been '
+                f'shown these as clickable options in the app — just briefly ask them to pick one, '
+                f'do not re-list the variant names yourself.',
+                [_serialize_variant_candidate(product, v, product_images) for v in active_variants],
+            )
+        if variant is not None:
+            variant.product = product  # see _build_order_preview's note on why
         try:
             qty = max(1, int(entry.get('quantity') or 1))
         except (TypeError, ValueError):
             qty = 1
-        resolved.append((matches[0], qty))
+        resolved.append((product, qty, variant))
     return resolved, None, None
 
 
 def _resolve_items_by_id(items: list):
-    """Resolves items by the exact product_id a prior propose_order call
-    already pinned down — no text search, so no ambiguity is possible. Used
-    by create_order in preference to re-guessing from the model's own
-    product_query text, which can drift from what was actually shown/agreed
-    to once the customer has answered a few more messages (e.g. the model
-    later refers to a product only by a generic word like "necklace", which
-    can match several real products even though the customer's exact pick
-    was already resolved earlier in the same order).
+    """Resolves items by the exact product_id (and, for a variant-bearing
+    product, variant_id) a prior propose_order call already pinned down — no
+    text search, so no ambiguity is possible. Used by create_order in
+    preference to re-guessing from the model's own product_query text, which
+    can drift from what was actually shown/agreed to once the customer has
+    answered a few more messages (e.g. the model later refers to a product
+    only by a generic word like "necklace", which can match several real
+    products even though the customer's exact pick was already resolved
+    earlier in the same order).
 
     Returns (resolved, error_message, candidates) — candidates is always
     None here (id-based lookup can't be ambiguous), kept only so callers can
@@ -495,16 +621,25 @@ def _resolve_items_by_id(items: list):
     resolved = []
     for entry in items:
         try:
-            product = Product.objects.select_related('category').prefetch_related('images').get(
-                id=entry.get('product_id'), is_active=True,
-            )
+            product = Product.objects.select_related('category').prefetch_related(
+                'images', 'variants__attribute_values__attribute_value__attribute_type',
+            ).get(id=entry.get('product_id'), is_active=True)
         except (Product.DoesNotExist, ValueError, TypeError):
             return None, 'One of the previously selected products is no longer available. Please search for it again.', None
+        variant = None
+        if entry.get('variant_id'):
+            variant = next(
+                (v for v in product.variants.all() if str(v.id) == str(entry['variant_id']) and v.is_active),
+                None,
+            )
+            if variant is None:
+                return None, 'The previously selected variant is no longer available. Please search for it again.', None
+            variant.product = product  # see _build_order_preview's note on why
         try:
             qty = max(1, int(entry.get('quantity') or 1))
         except (TypeError, ValueError):
             qty = 1
-        resolved.append((product, qty))
+        resolved.append((product, qty, variant))
     return resolved, None, None
 
 
@@ -512,28 +647,56 @@ def _build_order_preview(
     resolved: list, district: str | None,
     customer_name: str | None = None, phone: str | None = None, address: str | None = None,
 ) -> dict:
-    """Turns a resolved (Product, qty) list into the preview dict the frontend
-    renders — product images, prices, delivery charge, grand total, and the
-    delivery summary once known. Shared by propose_order and the incremental
-    add/remove-item tools below, so all three build the identical shape."""
+    """Turns a resolved (Product, qty, variant_or_None) list into the preview
+    dict the frontend renders — product images, prices, delivery charge,
+    grand total, and the delivery summary once known. Shared by propose_order
+    and the incremental add/remove-item tools below, so all three build the
+    identical shape.
+
+    When a line has a variant, price/stock MUST come from the variant
+    (ProductVariant.effective_price/stock_on_hand), never the product's own
+    (which is the cheapest-variant fallback — exactly the bug this whole
+    variant-resolution pass fixes). `variant.product = product` is set by
+    every resolver above before this runs: accessing `variant.product`
+    without that would re-query a fresh Product instance that never got
+    `._channel` set, silently breaking the channel-scoped active-discount
+    lookup `effective_price` depends on."""
     preview_items = []
     subtotal = Decimal('0')
-    for product, qty in resolved:
+    for product, qty, variant in resolved:
         product._channel = 'AI_CHATBOT'
-        effective = product.effective_price
+        if variant is not None:
+            effective = variant.effective_price
+            stock = variant.stock_on_hand
+            label_bn, label_en = variant.label(True), variant.label(False)
+        else:
+            effective = product.effective_price
+            stock = product.stock_on_hand
+            label_bn = label_en = ''
         line_total = effective * qty
         subtotal += line_total
         product_images = list(product.images.all())
-        first_image = product_images[0] if product_images else None
+        image_url = _variant_image_url(product, variant, product_images) if variant is not None else (
+            product_images[0].image.url if product_images else None
+        )
         preview_items.append({
             'product_id': str(product.id),
-            'name_bn': product.name_bn,
-            'name_en': product.name_en,
+            'variant_id': str(variant.id) if variant is not None else None,
+            # Variant label folded into the displayed name (not just kept in
+            # the separate variant_label_* fields) — same reasoning as
+            # _serialize_variant_candidate: remove_order_item matches an
+            # item by this exact name text, and two different variants of
+            # the same product are different lines that must stay
+            # distinguishable by name, not just by id.
+            'name_bn': f'{product.name_bn} | {label_bn}' if label_bn else product.name_bn,
+            'name_en': f'{product.name_en} | {label_en}' if label_en else product.name_en,
+            'variant_label_bn': label_bn,
+            'variant_label_en': label_en,
             'quantity': qty,
             'unit_price': str(effective),
             'line_total': str(line_total),
-            'in_stock': product.stock_on_hand >= qty,
-            'image_url': f'{django_settings.BACKEND_URL}{first_image.image.url}' if first_image else None,
+            'in_stock': stock >= qty,
+            'image_url': f'{django_settings.BACKEND_URL}{image_url}' if image_url else None,
         })
 
     dc = DeliveryCharge.get()
@@ -551,6 +714,19 @@ def _build_order_preview(
         'address': (address or '').strip() or None,
         'district': (district or '').strip() or None,
     }
+
+
+def _merge_id_item(id_items: list, product_id: str, variant_id: str | None, qty: int) -> None:
+    """Adds qty to an existing (product_id, variant_id) line if one already
+    exists in id_items, else appends a new line. variant_id is part of the
+    identity on purpose — two different variants of the same product (e.g.
+    Gold vs. Silver) are different order lines with different prices/stock,
+    never one line whose quantities should be added together."""
+    for it in id_items:
+        if it['product_id'] == product_id and it.get('variant_id') == variant_id:
+            it['quantity'] += qty
+            return
+    id_items.append({'product_id': product_id, 'variant_id': variant_id, 'quantity': qty})
 
 
 def _propose_order(
@@ -583,15 +759,12 @@ def _propose_order(
 
     existing_items = (current_order or {}).get('items') or []
     if existing_items:
-        id_items = [{'product_id': it['product_id'], 'quantity': it['quantity']} for it in existing_items]
-        for product, qty in resolved:
-            new_id = str(product.id)
-            for it in id_items:
-                if it['product_id'] == new_id:
-                    it['quantity'] += qty
-                    break
-            else:
-                id_items.append({'product_id': new_id, 'quantity': qty})
+        id_items = [
+            {'product_id': it['product_id'], 'variant_id': it.get('variant_id'), 'quantity': it['quantity']}
+            for it in existing_items
+        ]
+        for product, qty, variant in resolved:
+            _merge_id_item(id_items, str(product.id), str(variant.id) if variant else None, qty)
         resolved, error, _ = _resolve_items_by_id(id_items)
         if error:
             return {'error': error}
@@ -627,19 +800,29 @@ def _add_order_item(product_query: str, quantity, current_order: dict | None = N
             ),
             'candidates': [_serialize_candidate(p) for p in matches],
         }
+    product = matches[0]
+    active_variants = _active_variants(product)
+    variant, ambiguous = _resolve_variant_for_query(product, product_query, active_variants)
+    if ambiguous:
+        product_images = list(product.images.all())
+        return {
+            'error': (
+                f'"{product_query}" matches "{product.name_en or product.name_bn}", which has '
+                f'multiple variants (e.g. different colors/sizes). The customer has already been '
+                f'shown these as clickable options — just briefly ask them to pick one.'
+            ),
+            'candidates': [_serialize_variant_candidate(product, v, product_images) for v in active_variants],
+        }
     try:
         qty = max(1, int(quantity or 1))
     except (TypeError, ValueError):
         qty = 1
 
-    id_items = [{'product_id': it['product_id'], 'quantity': it['quantity']} for it in current_order['items']]
-    new_id = str(matches[0].id)
-    for it in id_items:
-        if it['product_id'] == new_id:
-            it['quantity'] += qty
-            break
-    else:
-        id_items.append({'product_id': new_id, 'quantity': qty})
+    id_items = [
+        {'product_id': it['product_id'], 'variant_id': it.get('variant_id'), 'quantity': it['quantity']}
+        for it in current_order['items']
+    ]
+    _merge_id_item(id_items, str(product.id), str(variant.id) if variant else None, qty)
 
     resolved, error, _ = _resolve_items_by_id(id_items)
     if error:
@@ -658,15 +841,19 @@ def add_order_items_by_id(product_ids: list, current_order: dict | None = None) 
     explicitly ticked. No text matching, no LLM call, no ambiguity possible
     — purely deterministic, so it's called directly from the view, never
     routed through the Gemini tool-calling loop at all."""
+    # Checkbox picks carry no variant info today (the picker UI only ticks a
+    # product, not a specific color/size) — always variant_id=None here. A
+    # variant-bearing product added this way still resolves at the
+    # product's own (cheapest-variant) price/stock, same as before this
+    # fix; closing that gap needs a variant picker in the checkbox UI
+    # itself, out of scope for this pass.
     existing_items = (current_order or {}).get('items') or []
-    id_items = [{'product_id': it['product_id'], 'quantity': it['quantity']} for it in existing_items]
+    id_items = [
+        {'product_id': it['product_id'], 'variant_id': it.get('variant_id'), 'quantity': it['quantity']}
+        for it in existing_items
+    ]
     for new_id in dict.fromkeys(str(pid) for pid in product_ids):  # de-dup, preserve order
-        for it in id_items:
-            if it['product_id'] == new_id:
-                it['quantity'] += 1
-                break
-        else:
-            id_items.append({'product_id': new_id, 'quantity': 1})
+        _merge_id_item(id_items, new_id, None, 1)
 
     resolved, error, _ = _resolve_items_by_id(id_items)
     if error:
@@ -717,9 +904,11 @@ def _remove_order_item(product_query: str, current_order: dict | None = None) ->
         return {'error': "That's the only item in the order — if the customer no longer wants to order at all, just don't call create_order."}
 
     remove_id = matches_in_cart[0]['product_id']
+    remove_variant_id = matches_in_cart[0].get('variant_id')
     id_items = [
-        {'product_id': it['product_id'], 'quantity': it['quantity']}
-        for it in current_order['items'] if it['product_id'] != remove_id
+        {'product_id': it['product_id'], 'variant_id': it.get('variant_id'), 'quantity': it['quantity']}
+        for it in current_order['items']
+        if not (it['product_id'] == remove_id and it.get('variant_id') == remove_variant_id)
     ]
     resolved, error, _ = _resolve_items_by_id(id_items)
     if error:
@@ -739,6 +928,45 @@ def _show_order_summary(current_order: dict | None = None) -> dict:
     if not current_order or not current_order.get('items'):
         return {'error': 'No order in progress yet.'}
     return current_order
+
+
+# How long a completed order's confirmation stays cached under its
+# idempotency key — long enough to cover a realistic retry/double-tap
+# window, short enough that a customer genuinely re-ordering the exact same
+# cart a few minutes later isn't silently blocked.
+_ORDER_IDEMPOTENCY_TTL = 120
+_ORDER_IN_PROGRESS = 'IN_PROGRESS'
+
+
+def _order_idempotency_key(resolved_items: list, customer_name: str, phone: str, address: str, district: str) -> str:
+    """One stable key per distinct (items, customer) order attempt — used to
+    make a retried/duplicated create_order call for the SAME pending order a
+    no-op instead of placing a second real order. Sorted so the key doesn't
+    change just because items were resolved in a different order."""
+    item_sig = '|'.join(sorted(
+        f"{i['product_id']}:{i.get('variant_id') or ''}:{i['quantity']}" for i in resolved_items
+    ))
+    raw = f'{item_sig}||{customer_name.strip().lower()}||{phone.strip()}||{address.strip().lower()}||{(district or "").strip().lower()}'
+    return 'ai_chat_order:' + hashlib.sha256(raw.encode()).hexdigest()
+
+
+def _find_recent_matching_order(phone: str, resolved_items: list):
+    """Defensive fallback for the one race the in-memory idempotency cache
+    can't see: the checkout HTTP call times out/errors on OUR end, but the
+    order was actually committed on the OTHER end (the request reached the
+    view, which already returned 201, before our socket read failed). Without
+    this, the customer sees an error, retries, and a second real order gets
+    placed for something that already succeeded. Scoped tight (same phone,
+    same channel, last 2 minutes, same item count) specifically to avoid
+    this narrow window — not a general duplicate-order detector."""
+    cutoff = timezone.now() - timedelta(minutes=2)
+    candidates = SalesOrder.objects.filter(
+        shipping_phone=phone, source='AI_CHATBOT', created_at__gte=cutoff,
+    ).prefetch_related('items').order_by('-created_at')[:5]
+    for order in candidates:
+        if order.items.count() == len(resolved_items):
+            return order
+    return None
 
 
 def _create_order(
@@ -770,11 +998,41 @@ def _create_order(
     if error:
         return {'error': error, 'candidates': candidates} if candidates else {'error': error}
 
-    resolved_items = [{'product_id': str(product.id), 'quantity': qty} for product, qty in resolved]
-    order_summary = [{'product': product.name_en or product.name_bn, 'quantity': qty} for product, qty in resolved]
+    resolved_items = [
+        {
+            'product_id': str(product.id),
+            'quantity': qty,
+            **({'variant_id': str(variant.id)} if variant is not None else {}),
+        }
+        for product, qty, variant in resolved
+    ]
+    order_summary = [
+        {
+            'product': (
+                f'{product.name_en or product.name_bn} ({variant.label(False) or variant.label(True)})'
+                if variant is not None else (product.name_en or product.name_bn)
+            ),
+            'quantity': qty,
+        }
+        for product, qty, variant in resolved
+    ]
 
     if not (customer_name and str(customer_name).strip() and phone and str(phone).strip() and address and str(address).strip()):
         return {'error': 'Name, phone, and address are all required before placing an order.'}
+
+    # Idempotency guard — see _order_idempotency_key/_find_recent_matching_order
+    # docstrings. cache.add only succeeds if the key doesn't already exist,
+    # so it also doubles as a cheap mutex: a genuinely concurrent second call
+    # (double-tap Confirm, or a slow-but-still-in-flight first request)
+    # can't both pass this and both reach the checkout endpoint.
+    idem_key = _order_idempotency_key(resolved_items, str(customer_name), str(phone), str(address), district)
+    if not cache.add(idem_key, _ORDER_IN_PROGRESS, timeout=30):
+        cached = cache.get(idem_key)
+        if isinstance(cached, dict):
+            # A previous call for this exact order already succeeded —
+            # replay that result instead of placing a second real order.
+            return cached
+        return {'error': 'This order is already being processed — please wait a moment before trying again.'}
 
     payload = {
         'items': resolved_items,
@@ -791,6 +1049,23 @@ def _create_order(
         resp = requests.post(f'{django_settings.BACKEND_URL}/api/cart/guest-checkout/', json=payload, timeout=15)
     except Exception as e:
         logger.error(f'Support chat order creation request failed (connection): {e}', exc_info=True)
+        # The request may have actually succeeded server-side despite our
+        # socket read failing (see _find_recent_matching_order) — check
+        # before telling the customer it failed and inviting a retry that
+        # would otherwise place a genuine duplicate order.
+        existing = _find_recent_matching_order(str(phone), resolved_items)
+        if existing:
+            result = {
+                'success': True,
+                'order_number': existing.order_number,
+                'items': order_summary,
+                'grand_total': str(existing.grand_total),
+                'payment_method': 'COD (Cash on Delivery)',
+                'status': existing.status,
+            }
+            cache.set(idem_key, result, timeout=_ORDER_IDEMPOTENCY_TTL)
+            return result
+        cache.delete(idem_key)
         return {'error': 'Could not reach the order system right now. Please ask the customer to try again shortly.'}
 
     try:
@@ -800,13 +1075,15 @@ def _create_order(
             f'Support chat order creation got a non-JSON response | status={resp.status_code} | '
             f'url={resp.url} | body={resp.text[:1000]!r}'
         )
+        cache.delete(idem_key)
         return {'error': 'The order system returned an unexpected response. Please ask the customer to try again shortly.'}
 
     if resp.status_code >= 400:
+        cache.delete(idem_key)
         return {'error': body.get('errors') or body.get('message') or 'Order could not be placed.'}
 
     data = body.get('data', {})
-    return {
+    result = {
         'success': True,
         'order_number': data.get('order_number'),
         'items': order_summary,
@@ -814,6 +1091,8 @@ def _create_order(
         'payment_method': 'COD (Cash on Delivery)',
         'status': data.get('status'),
     }
+    cache.set(idem_key, result, timeout=_ORDER_IDEMPOTENCY_TTL)
+    return result
 
 
 _TOOL_DISPATCH = {
