@@ -187,10 +187,17 @@ class SalesOrderSerializer(serializers.ModelSerializer):
         read_only_fields = ['id', 'order_number', 'created_at', 'updated_at']
 
     def get_net_profit(self, obj):
-        # Admin-only figure — this is this one order's own margin (what's
-        # left of its subtotal after what it actually cost us: COGS + the
-        # real delivery expense we paid out + any payment-gateway fee),
-        # never exposed to the customer themselves or to WAREHOUSE/DELIVERY
+        # Admin-only figure — this is this one order's own margin: what's
+        # left of the actual cash collected (grand_total — already net of
+        # any cashback used) after what it actually cost us: COGS + the
+        # real delivery expense we paid out + tax owed + any payment-gateway
+        # fee. Deliberately grand_total, NOT subtotal — subtotal excludes
+        # the delivery charge the customer paid, so using it here while
+        # still subtracting the real delivery expense double-penalized
+        # delivery: it subtracted the cost without ever crediting the
+        # matching revenue (caught via a real order: ৳780 grand_total vs
+        # ৳650 subtotal made an actual ৳140 profit look like ৳10).
+        # Never exposed to the customer themselves or to WAREHOUSE/DELIVERY
         # staff who can also reach this same serializer for their own
         # scoped order views.
         request = self.context.get('request')
@@ -217,7 +224,8 @@ class SalesOrderSerializer(serializers.ModelSerializer):
         ).aggregate(d=Sum('debit'))['d'] or Decimal('0')
 
         gateway_charge = obj.gateway_charge_amount or Decimal('0')
-        return str(obj.subtotal - cogs - delivery_expense - gateway_charge)
+        tax = obj.tax_amount or Decimal('0')
+        return str(obj.grand_total - cogs - delivery_expense - gateway_charge - tax)
 
     def get_status_label(self, obj):
         if obj.status == 'ASSIGNED':
