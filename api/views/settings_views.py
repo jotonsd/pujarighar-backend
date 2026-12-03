@@ -1,21 +1,10 @@
 from decimal import Decimal, InvalidOperation
-from django.core.cache import cache
 from rest_framework.decorators import api_view, permission_classes
 from rest_framework.permissions import IsAuthenticated, AllowAny
 
 from api.models import SiteSetting
 from api.permissions import has_permission
 from api.utils.response import ApiResponse
-
-# Called on EVERY page render (site-wide header/footer/SEO data) — both by
-# real visitors and by Next.js's own server-side rendering, which has no
-# client-side cache of its own to fall back on. Had zero caching at all
-# until a real PageSpeed Insights run showed this exact endpoint timing out
-# under load. Short TTL as a safety net; update_site_settings below
-# invalidates it immediately on save, so edits aren't delayed up to a
-# minute in the common case.
-_SETTINGS_CACHE_KEY = 'site_settings:v1'
-_SETTINGS_CACHE_TTL = 60
 
 PAGE_SIZE_CHOICES  = ['A4', 'A5', 'LETTER', 'THERMAL']
 TEXT_FIELDS        = ['invoice_page_size', 'company_name_bn', 'company_name_en',
@@ -93,11 +82,7 @@ def _serialize(s: SiteSetting, request=None) -> dict:
 @api_view(['GET'])
 @permission_classes([AllowAny])
 def get_site_settings(request):
-    data = cache.get(_SETTINGS_CACHE_KEY)
-    if data is None:
-        data = _serialize(SiteSetting.get(), request)
-        cache.set(_SETTINGS_CACHE_KEY, data, _SETTINGS_CACHE_TTL)
-    return ApiResponse(message='Settings retrieved', data=data)
+    return ApiResponse(message='Settings retrieved', data=_serialize(SiteSetting.get(), request))
 
 
 @api_view(['PATCH'])
