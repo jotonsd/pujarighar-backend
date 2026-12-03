@@ -21,7 +21,10 @@ def detect_district_thana(address: str) -> dict:
     if not s.gemini_api_key:
         raise RuntimeError('Gemini API key is not configured')
 
-    client = genai.Client(api_key=s.gemini_api_key)
+    # A bounded timeout so one overloaded ("high demand") Gemini attempt
+    # fails fast (surfacing "detection failed") instead of leaving the admin
+    # staring at a spinner for ~30s.
+    client = genai.Client(api_key=s.gemini_api_key, http_options=types.HttpOptions(timeout=15000))
     model = s.gemini_model or 'gemini-3.6-flash'
     response = client.models.generate_content(
         model=model,

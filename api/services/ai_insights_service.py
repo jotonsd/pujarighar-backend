@@ -72,22 +72,31 @@ Order status breakdown:
 """
 
 
-def generate_dashboard_summary(data: dict, locale: str, period_key: str) -> str:
+def cache_key_for(period_from, period_to, locale: str) -> str:
+    """Derived straight from the request's own from/to (not the resolved
+    get_dashboard_summary() output) so the view can check the cache BEFORE
+    paying for that function's own heavy DB work — see get_cached_summary."""
+    return f'dashboard_ai_summary:{period_from}:{period_to}:{locale}'
+
+
+def get_cached_summary(cache_key: str) -> str | None:
+    return cache.get(cache_key)
+
+
+def generate_dashboard_summary(data: dict, locale: str, cache_key: str) -> str:
     """Narrates an already-computed get_dashboard_summary() payload into a
     short plain-language briefing — purely a presentation layer over
     AccountingService's own numbers, never a separate source of truth, so a
     bad/missing Gemini response can only mean no summary text, not wrong
-    figures anywhere else on the dashboard."""
-    cache_key = f'dashboard_ai_summary:{period_key}:{locale}'
-    cached = cache.get(cache_key)
-    if cached is not None:
-        return cached
-
+    figures anywhere else on the dashboard. Caller is expected to have
+    already checked get_cached_summary(cache_key) first."""
     s = SiteSetting.get()
     if not s.gemini_api_key:
         raise RuntimeError('Gemini API key is not configured')
 
-    client = genai.Client(api_key=s.gemini_api_key)
+    # A bounded timeout so one overloaded ("high demand") Gemini attempt
+    # fails fast instead of leaving the admin staring at a spinner for ~30s.
+    client = genai.Client(api_key=s.gemini_api_key, http_options=types.HttpOptions(timeout=15000))
     model = s.gemini_model or 'gemini-3.6-flash'
     response = client.models.generate_content(
         model=model,

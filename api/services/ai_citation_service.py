@@ -55,7 +55,10 @@ def run_citation_check(force: bool = False) -> dict:
     if not s.gemini_api_key:
         raise RuntimeError('Gemini API key is not configured')
 
-    client = genai.Client(api_key=s.gemini_api_key)
+    # A bounded timeout so one overloaded ("high demand") Gemini attempt
+    # fails fast instead of hanging for ~30s — this runs the prompt list
+    # sequentially, so an unbounded per-call wait multiplies badly.
+    client = genai.Client(api_key=s.gemini_api_key, http_options=types.HttpOptions(timeout=15000))
     model = s.gemini_model or 'gemini-3.6-flash'
 
     results = []

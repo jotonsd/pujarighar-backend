@@ -295,10 +295,19 @@ def get_dashboard_ai_summary(request):
     try:
         period_from = parse_date(request.query_params.get('from')) if request.query_params.get('from') else None
         period_to = parse_date(request.query_params.get('to')) if request.query_params.get('to') else None
-        data = _svc.get_dashboard_summary(period_from=period_from, period_to=period_to)
         locale = 'bn' if request.query_params.get('locale') == 'bn' else 'en'
-        period_key = f"{data['period_from']}:{data['period_to']}"
-        summary = ai_insights_service.generate_dashboard_summary(data, locale, period_key)
+
+        # Check the cache BEFORE paying for get_dashboard_summary()'s own
+        # heavy DB work (several full-table scans + N+1 Python loops over
+        # every product/loan) — previously that ran unconditionally on
+        # every click even when the Gemini text itself was already cached.
+        cache_key = ai_insights_service.cache_key_for(period_from, period_to, locale)
+        cached = ai_insights_service.get_cached_summary(cache_key)
+        if cached is not None:
+            return ApiResponse(message="AI summary generated", data={'summary': cached})
+
+        data = _svc.get_dashboard_summary(period_from=period_from, period_to=period_to)
+        summary = ai_insights_service.generate_dashboard_summary(data, locale, cache_key)
         return ApiResponse(message="AI summary generated", data={'summary': summary})
     except Exception as e:
         logger.error(f"Dashboard AI summary error: {e}", exc_info=True)
