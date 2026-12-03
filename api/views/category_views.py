@@ -1,4 +1,5 @@
 import logging
+from django.core.cache import cache
 from rest_framework import status
 from rest_framework.decorators import api_view, permission_classes
 from rest_framework.permissions import AllowAny, IsAuthenticated
@@ -12,16 +13,28 @@ from api.permissions import has_permission
 logger = logging.getLogger(__name__)
 _svc = CategoryService()
 
+# Called on nearly every storefront page (nav menu, filters) and by Next.js's
+# own server-side rendering — same story as settings_views._SETTINGS_CACHE_KEY.
+# Categories change rarely enough that a short TTL (not explicit invalidation
+# on every create/update/delete path) is the pragmatic tradeoff, same pattern
+# already used elsewhere in this codebase (e.g. ai_insights_service).
+_CATEGORIES_CACHE_TTL = 120
+
 
 @api_view(['GET'])
 @permission_classes([AllowAny])
 def list_categories(request):
+    parent = request.query_params.get('parent')
+    include_inactive = request.query_params.get('include_inactive') == 'true'
+    cache_key = f'categories:v1:{parent}:{include_inactive}'
+    data = cache.get(cache_key)
+    if data is not None:
+        return ApiResponse(message="Categories retrieved", data=data)
     try:
-        qs = _svc.list_categories(
-            parent=request.query_params.get('parent'),
-            include_inactive=request.query_params.get('include_inactive') == 'true',
-        )
-        return ApiResponse(message="Categories retrieved", data=CategorySerializer(qs, many=True).data)
+        qs = _svc.list_categories(parent=parent, include_inactive=include_inactive)
+        data = CategorySerializer(qs, many=True).data
+        cache.set(cache_key, data, _CATEGORIES_CACHE_TTL)
+        return ApiResponse(message="Categories retrieved", data=data)
     except Exception as e:
         logger.error(f"List categories error: {e}", exc_info=True)
         return ApiResponse(message=str(e), errors=str(e), status_code=500)
