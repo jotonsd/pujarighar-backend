@@ -68,10 +68,10 @@ def export_product_images_zip(request):
         return ApiResponse(message='No images found for the selected products', errors='Not found', status_code=404)
 
     buffer = io.BytesIO()
-    # One subfolder per product (name + short id prefix, so two products
-    # with the exact same name never collide) — keeps a multi-product
-    # export browsable instead of dumping every photo flat with cryptic
-    # names.
+    # All images flat at the zip root (no per-product subfolders) — the
+    # product name + a short id prefix is still baked into each filename so
+    # two products sharing a name never collide and photos stay sortable/
+    # identifiable even once extracted loose.
     used_names = {}
     with zipfile.ZipFile(buffer, 'w', zipfile.ZIP_DEFLATED) as zf:
         for img in images:
@@ -88,11 +88,11 @@ def export_product_images_zip(request):
             if not _image_variant_in_stock(img):
                 continue
             product_label = _safe_filename_part(img.product.name_en or img.product.name_bn or str(img.product_id))
-            folder = f'{product_label}-{str(img.product_id)[:8]}'
+            base_name = f'{product_label}-{str(img.product_id)[:8]}'
             ext = img.image.name.rsplit('.', 1)[-1] if '.' in img.image.name else 'jpg'
-            count = used_names.get(folder, 0)
-            used_names[folder] = count + 1
-            arcname = f'{folder}/{count + 1:02d}.{ext}'
+            count = used_names.get(base_name, 0)
+            used_names[base_name] = count + 1
+            arcname = f'{base_name}-{count + 1:02d}.{ext}'
             try:
                 with img.image.open('rb') as f:
                     zf.writestr(arcname, f.read())
