@@ -6,7 +6,7 @@ from rest_framework.decorators import api_view, permission_classes
 from rest_framework.permissions import IsAuthenticated
 from django.http import HttpResponse
 
-from api.models import ProductImage
+from api.models import ProductImage, ProductVariant
 from api.permissions import has_permission
 from api.utils.response import ApiResponse
 
@@ -20,6 +20,28 @@ def _safe_filename_part(value: str) -> str:
     # can trip up some unzip tools on Windows.
     cleaned = ''.join(c for c in value if c not in '/\\:*?"<>|').strip()
     return cleaned or 'product'
+
+
+def _image_variant_in_stock(img: ProductImage) -> bool:
+    # An image tagged with a visual attribute value (e.g. a specific color)
+    # represents just that one color/variant group, not the whole product —
+    # a product can still show overall stock from a DIFFERENT color while
+    # this exact one is sold out, so the product-level stock_on_hand alone
+    # isn't enough here. Only exclude when every variant actually matching
+    # this photo's value is confirmed out of stock; an untagged photo, or
+    # one whose value matches no real variant (shouldn't normally happen),
+    # is always kept rather than risk wrongly dropping a real photo.
+    if not img.visual_value_id:
+        return True
+    matching_variants = list(
+        ProductVariant.objects.filter(
+            product_id=img.product_id, is_active=True,
+            attribute_values__attribute_value_id=img.visual_value_id,
+        ).distinct()
+    )
+    if not matching_variants:
+        return True
+    return any(v.stock_on_hand > 0 for v in matching_variants)
 
 
 @api_view(['POST'])
@@ -54,6 +76,16 @@ def export_product_images_zip(request):
     with zipfile.ZipFile(buffer, 'w', zipfile.ZIP_DEFLATED) as zf:
         for img in images:
             if not img.image:
+                continue
+            # A plain (non-variant) product's own stock_on_hand already IS
+            # the whole picture — skip its images outright once that hits
+            # zero. A variant product's own stock_on_hand is an aggregate
+            # across every variant, so it can stay positive even when THIS
+            # photo's specific color/variant is sold out — that case is
+            # handled separately, per-image, by _image_variant_in_stock.
+            if img.product.stock_on_hand <= 0:
+                continue
+            if not _image_variant_in_stock(img):
                 continue
             product_label = _safe_filename_part(img.product.name_en or img.product.name_bn or str(img.product_id))
             folder = f'{product_label}-{str(img.product_id)[:8]}'
