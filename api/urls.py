@@ -262,6 +262,9 @@ urlpatterns = [
     path('promo-notifications/',      views.list_promo_pushes,     name='promo-push-list'),
     path('promo-notifications/send/', views.send_promo_push_view,  name='promo-push-send'),
 
+    # ─── Marketing exports (admin panel) ────────────────────────────────────────
+    path('marketing/product-images-zip/', views.export_product_images_zip, name='marketing-product-images-zip'),
+
     # ─── Reviews ──────────────────────────────────────────────────────────────
     path('reviews/',                            views.create_review,         name='review-create'),
     path('reviews/my-order/',                   views.my_order_reviews,      name='review-my-order'),
