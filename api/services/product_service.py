@@ -181,11 +181,15 @@ class ProductService:
             )
         )
 
-    def list_products(self, category=None, brand=None, search='', is_package=None, min_price=None, max_price=None, include_inactive=False, ordering=None, has_discount=False, is_active=None, badges=None, payment_method=None, personalize_user=None, personalize_guest_id='', channel=None):
+    def list_products(self, category=None, brand=None, search='', is_package=None, min_price=None, max_price=None, include_inactive=False, ordering=None, has_discount=False, is_active=None, badges=None, payment_method=None, in_stock=None, personalize_user=None, personalize_guest_id='', channel=None):
         qs = Product.objects.select_related('category', 'brand', 'visual_attribute_type').prefetch_related('images__visual_value', 'package_items', 'variants__attribute_values__attribute_value__attribute_type')
         qs = self._with_ratings(qs)
         qs = self._with_stock(qs)
         qs = self._with_effective_price(qs, channel=channel)
+        if in_stock is not None:
+            # Admin Product List's own "stock = 0" filter — separate from the
+            # unrelated `out_of_stock` param on the order list endpoint.
+            qs = qs.filter(_stock_on_hand__lte=0) if str(in_stock).lower() == 'false' else qs.filter(_stock_on_hand__gt=0)
         if include_inactive:
             # Only the admin Product List passes include_inactive=True —
             # the storefront never needs per-row deletability, so this
