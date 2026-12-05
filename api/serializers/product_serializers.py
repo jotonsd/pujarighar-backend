@@ -183,6 +183,20 @@ class ProductSerializer(serializers.ModelSerializer):
         user = getattr(request, 'user', None) if request else None
         return bool(user and user.is_authenticated and getattr(user, 'role', None) and user.role.code != 'CUSTOMER')
 
+    def _include_inactive(self):
+        # Staff alone isn't enough to show deactivated variants/orphaned
+        # images — that was leaking a deactivated color's photo (and the
+        # variant itself) into the PUBLIC storefront page and POS's own
+        # product grid/carousel whenever a staff/admin account happened to
+        # be the one viewing them, not just the dedicated admin product-edit
+        # page that actually needs to see everything to reactivate a
+        # variant. Only that page (and the admin product LIST's own
+        # include_inactive view) opts in explicitly via this param — every
+        # other staff-viewed surface now gets the same filtered view a
+        # customer would.
+        request = self.context.get('request')
+        return bool(request and request.query_params.get('include_inactive', '').lower() == 'true')
+
     def _channel(self):
         # Same X-Client-Platform convention used to derive `source` for
         # PromoCode/first-order-discount gating — reused here so a
@@ -198,13 +212,16 @@ class ProductSerializer(serializers.ModelSerializer):
         a default, or even listed as an available pill — otherwise a
         storefront visitor can land on a product with that dead variant
         resolved and see "out of stock" despite other variants having real
-        stock. Staff (anyone not a CUSTOMER) still sees everything, since
-        the admin product-edit page's VariantsPanel needs to list and
-        reactivate deactivated variants. Filters the already-prefetched
-        `obj.variants.all()` in Python rather than a fresh `.filter(...)`
-        query, so this doesn't reintroduce an N+1 on product list pages."""
+        stock. Only staff AND an explicit include_inactive=true (the admin
+        product-edit page's VariantsPanel, which needs to list and
+        reactivate deactivated variants) sees everything — a staff/admin
+        account just browsing the plain storefront page or POS's own
+        product grid gets the same filtered view a customer would. Filters
+        the already-prefetched `obj.variants.all()` in Python rather than a
+        fresh `.filter(...)` query, so this doesn't reintroduce an N+1 on
+        product list pages."""
         variants = list(obj.variants.all())
-        return variants if self._is_staff() else [v for v in variants if v.is_active]
+        return variants if (self._is_staff() and self._include_inactive()) else [v for v in variants if v.is_active]
 
     def get_images(self, obj):
         # A photo tagged to a color (ProductImage.visual_value) is a
@@ -213,11 +230,12 @@ class ProductSerializer(serializers.ModelSerializer):
         # Without this, a customer still sees the deactivated color's image
         # in the gallery/carousel even though that color can no longer be
         # selected, implying it's available when it isn't. Hide any image
-        # whose tagged value has no remaining ACTIVE variant using it
-        # (non-staff only) — an untagged image (visual_value is None) is
-        # never a variant photo, so it's always shown.
+        # whose tagged value has no remaining ACTIVE variant using it,
+        # unless staff explicitly asked for everything (include_inactive) —
+        # an untagged image (visual_value is None) is never a variant
+        # photo, so it's always shown.
         images = list(obj.images.all())
-        if self._is_staff():
+        if self._is_staff() and self._include_inactive():
             return ProductImageSerializer(images, many=True, context=self.context).data
         all_variants = list(obj.variants.all())
         if not all_variants:
