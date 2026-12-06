@@ -1,17 +1,41 @@
 import logging
+import calendar
+from datetime import date
 from decimal import Decimal
 from django.db import transaction
 from django.db.models import Sum
+from django.utils import timezone
 from rest_framework.decorators import api_view, permission_classes
 from rest_framework.permissions import IsAuthenticated
 
 from api.models import Account, JournalEntry, JournalLine, Partner, PartnerProfitPayment
 from api.serializers.partner_serializers import PartnerSerializer, PartnerProfitPaymentSerializer
+from api.services.accounting_service import AccountingService
 from api.utils.response import ApiResponse
 from api.permissions import has_permission
 from api.utils.journal_number import next_entry_number as _next_entry_number
 
 logger = logging.getLogger(__name__)
+_svc = AccountingService()
+
+
+def _month_range(start: date, end: date):
+    """Every (year, month) from start to end inclusive, calendar order."""
+    y, m = start.year, start.month
+    while (y, m) <= (end.year, end.month):
+        yield y, m
+        m += 1
+        if m > 12:
+            m = 1
+            y += 1
+
+
+def _payment_status(share_amount: Decimal, paid_amount: Decimal) -> str:
+    if share_amount <= 0 or paid_amount >= share_amount:
+        return 'PAID'
+    if paid_amount > 0:
+        return 'PARTIAL'
+    return 'UNPAID'
 
 
 def _acct(code):
@@ -194,8 +218,53 @@ def list_partner_payments(_request, pk):
         return ApiResponse(message="Not found", errors="Not found", status_code=404)
     payments = PartnerProfitPayment.objects.filter(partner=partner).order_by('-year', '-month')
     totals = payments.aggregate(total_share=Sum('share_amount'), total_paid=Sum('paid_amount'))
+
+    # Full month-by-month picture since this partner's equity started
+    # (best available proxy: when the Partner row itself was created —
+    # there's no separate "joined date" field), not just the months
+    # someone happened to click "+ Record Month" for — so an unpaid month
+    # nobody has recorded yet is still visible, instead of silently never
+    # showing up at all.
+    payments_by_month = {(p.year, p.month): p for p in payments}
+    today = timezone.localdate()
+    start = partner.created_at.date().replace(day=1)
+    equity_pct = Decimal(str(partner.equity_percentage))
+    months = []
+    for y, m in _month_range(start, today):
+        existing = payments_by_month.get((y, m))
+        if existing:
+            months.append({
+                'year': y, 'month': m, 'recorded': True,
+                'payment_id': str(existing.id),
+                'total_profit': str(existing.total_profit),
+                'share_amount': str(existing.share_amount),
+                'paid_amount': str(existing.paid_amount),
+                'balance': str((Decimal(str(existing.share_amount)) - Decimal(str(existing.paid_amount))).quantize(Decimal('0.01'))),
+                'paid_date': existing.paid_date.isoformat() if existing.paid_date else None,
+                'note': existing.note,
+                'status': _payment_status(Decimal(str(existing.share_amount)), Decimal(str(existing.paid_amount))),
+            })
+        else:
+            last_day = calendar.monthrange(y, m)[1]
+            pl = _svc.get_profit_loss(f'{y}-{m:02d}-01', f'{y}-{m:02d}-{last_day:02d}')
+            net_profit = Decimal(str(pl['net_profit']))
+            share = (net_profit * equity_pct / 100).quantize(Decimal('0.01'))
+            months.append({
+                'year': y, 'month': m, 'recorded': False,
+                'payment_id': None,
+                'total_profit': str(net_profit),
+                'share_amount': str(share),
+                'paid_amount': '0.00',
+                'balance': str(share),
+                'paid_date': None,
+                'note': '',
+                'status': _payment_status(share, Decimal('0')),
+            })
+    months.sort(key=lambda r: (r['year'], r['month']), reverse=True)
+
     data = {
         'payments': PartnerProfitPaymentSerializer(payments, many=True).data,
+        'months': months,
         'total_share': str(Decimal(str(totals['total_share'] or 0)).quantize(Decimal('0.01'))),
         'total_paid':  str(Decimal(str(totals['total_paid'] or 0)).quantize(Decimal('0.01'))),
     }
