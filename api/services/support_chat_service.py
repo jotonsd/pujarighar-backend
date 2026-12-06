@@ -233,6 +233,24 @@ def _find_products(query: str, limit: int = 8, min_price=None, max_price=None) -
         word_filter |= word_q
         match_score = match_score + Case(When(word_q, then=Value(1)), default=Value(0), output_field=IntegerField())
 
+    # Variant attribute values (numeric sizes like "3"/"4"/"5"/"6", weights,
+    # colors, etc.) are structured data tied to a specific ProductVariant,
+    # not incidental text — a bare digit here IS the real, deliberate value
+    # a customer means (e.g. "size 6"), unlike a digit floating inside a
+    # name/description blob, which is why name_words excludes digits above
+    # but this loop deliberately uses all_words (digits included). Without
+    # this, a customer asking for a size that lives only on a variant — never
+    # spelled out in the product's own name/description text — got zero
+    # matches no matter how clearly they asked. iexact, not icontains, so a
+    # query for "6" never falsely matches a "16" variant.
+    for word in all_words:
+        variant_q = (
+            Q(variants__attribute_values__attribute_value__value_en__iexact=word)
+            | Q(variants__attribute_values__attribute_value__value_bn__iexact=word)
+        )
+        word_filter |= variant_q
+        match_score = match_score + Case(When(variant_q, then=Value(1)), default=Value(0), output_field=IntegerField())
+
     # Ordered by a DB-side match count before slicing — without this, a
     # near-universal word like "গোপালের" (this shop's catalog is themed
     # entirely around "Gopal" products) can match hundreds of rows, and an
@@ -242,7 +260,7 @@ def _find_products(query: str, limit: int = 8, min_price=None, max_price=None) -
     # but it only decides what makes it into the top-50 candidate window —
     # the whole-word relevance() scoring below remains the authority on the
     # final result.
-    candidates = list(
+    candidates_qs = list(
         Product.objects.filter(is_active=True)
         .filter(word_filter)
         .annotate(match_score=match_score)
@@ -251,6 +269,19 @@ def _find_products(query: str, limit: int = 8, min_price=None, max_price=None) -
         )
         .distinct().order_by('-match_score')[:50]
     )
+    # Belt-and-suspenders de-dup by id, on top of the queryset's own
+    # .distinct() — OR'ing several Q clauses against the SAME multi-valued
+    # relation (the variant-value matching above, one clause per query
+    # word) makes Django join that relation once per clause, which can
+    # multiply a single product into several rows (one per word that
+    # separately matched one of its variants) even after .distinct(),
+    # since the annotated match_score can differ across those join paths.
+    seen_product_ids: set = set()
+    candidates = []
+    for p in candidates_qs:
+        if p.id not in seen_product_ids:
+            seen_product_ids.add(p.id)
+            candidates.append(p)
 
     if not candidates:
         # Exact/substring matching found nothing — try typo-tolerant matching
@@ -325,7 +356,9 @@ def _find_products(query: str, limit: int = 8, min_price=None, max_price=None) -
         w: Product.objects.filter(is_active=True).filter(
             Q(name_bn__icontains=w) | Q(name_en__icontains=w)
             | Q(description_bn__icontains=w) | Q(description_en__icontains=w)
-        ).count()
+            | Q(variants__attribute_values__attribute_value__value_en__iexact=w)
+            | Q(variants__attribute_values__attribute_value__value_bn__iexact=w)
+        ).distinct().count()
         for w in lw_words
     }
 
@@ -337,13 +370,26 @@ def _find_products(query: str, limit: int = 8, min_price=None, max_price=None) -
         # hairpiece) with the actual necklace and flooding the results.
         prod_name_words = _word_set(f'{p.name_bn} {p.name_en}')
         prod_desc_words = _word_set(f'{p.description_bn} {p.description_en}')
+        # Uses the images prefetch's sibling (variants__attribute_values__
+        # attribute_value__attribute_type) already set up by the caller —
+        # no extra queries here.
+        prod_variant_words = set()
+        for v in p.variants.all():
+            for av in v.attribute_values.all():
+                val = av.attribute_value
+                if val.value_bn:
+                    prod_variant_words.add(val.value_bn.lower())
+                if val.value_en:
+                    prod_variant_words.add(val.value_en.lower())
         score = 0.0
         for w in lw_words:
             weight = total_active / max(1, word_freq[w])
-            # Name matches still count for more than description matches —
-            # a product whose own name is the match is stronger evidence
-            # than a word merely mentioned in its description text.
-            if w in prod_name_words:
+            # Name and variant-value matches (e.g. an exact size/color this
+            # product actually has) count the same, both stronger evidence
+            # than a word merely mentioned in free-text description — a
+            # variant match is exactly as decisive as the name itself for
+            # telling two color/size siblings apart.
+            if w in prod_name_words or w in prod_variant_words:
                 score += 3.0 * weight
             elif w in prod_desc_words:
                 score += 1.0 * weight
@@ -1536,9 +1582,21 @@ def answer(message: str, history: list[dict] | None = None, incoming_pending_ord
                 shown_products = []
                 for prod in result.get('products', []):
                     image_url = prod.get('image_url')
-                    if image_url and image_url not in seen_urls:
+                    # Only skip a product when it's a REPEAT of an image
+                    # already shown (e.g. several variants sharing one
+                    # photo) — a product with no image at all (image_url
+                    # falsy) must still be shown, just without a photo.
+                    # Previously `if image_url and image_url not in
+                    # seen_urls` silently dropped every imageless product
+                    # from the carousel entirely, even though the search
+                    # itself found it correctly — e.g. "পিতলের আর কী আছে"
+                    # (what else in brass) only showing the handful of
+                    # brass products that happen to have a photo uploaded.
+                    if image_url and image_url in seen_urls:
+                        continue
+                    if image_url:
                         seen_urls.add(image_url)
-                        shown_products.append(prod)
+                    shown_products.append(prod)
             if fc.name in ('propose_order', 'add_order_item', 'remove_order_item', 'show_order_summary') \
                     and isinstance(result, dict) and 'error' not in result:
                 pending_order = result

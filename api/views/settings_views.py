@@ -127,5 +127,4 @@ def update_site_settings(request):
                 pass
     if updated:
         s.save(update_fields=updated)
-        cache.delete(_SETTINGS_CACHE_KEY)
     return ApiResponse(message='Settings updated', data=_serialize(s, request))
