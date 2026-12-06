@@ -584,10 +584,18 @@ class AccountingService:
             for o in recent_qs
         ]
 
-        # ── Top 5 products by revenue (all-time delivered) ────────────────────
+        # ── Top 5 products by revenue (this calendar month, delivered) ────────
+        # Deliberately always "this month" — independent of whatever period
+        # the dashboard's own date-range selector is set to, same reasoning
+        # as the Home Snapshot card in Analytics being independent of its
+        # page's filters.
         top_products_qs = (
             SalesOrderItem.objects
-            .filter(order__status='DELIVERED')
+            .filter(
+                order__status='DELIVERED',
+                order__created_at__gte=local_day_start(month_start),
+                order__created_at__lt=local_day_end_exclusive(today),
+            )
             .values('product__id', 'product__name_bn', 'product__name_en')
             .annotate(revenue=Sum(ExpressionWrapper(F('unit_price') * F('quantity'), output_field=DecimalField(max_digits=14, decimal_places=2))))
             .order_by('-revenue')[:5]
