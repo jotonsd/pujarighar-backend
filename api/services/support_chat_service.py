@@ -57,9 +57,10 @@ several different things (e.g. both a product AND delivery charges). If a tool r
 or unhelpful, say so plainly instead of calling the same or a similar tool again — do not retry \
 searches with reworded queries hoping for a better result. As soon as you have enough \
 information to answer, answer immediately instead of calling more tools "to be thorough".
-6. When search_products finds results, the app shows them automatically as picture cards BELOW \
-your reply — never say "above" or "উপরে" when referring to them, always "below" / "নিচে", and \
-don't re-describe every result's price/details in text since the cards already show that.
+6. When search_products or get_current_discounts finds results, the app shows them automatically \
+as picture cards BELOW your reply — never say "above" or "উপরে" when referring to them, always \
+"below" / "নিচে", and don't re-describe every result's price/details in text since the cards \
+already show that.
 7. When search_blog_posts finds results, ALWAYS write each title as a markdown link using the \
 url field it returned, e.g. "[পূজার নিয়মাবলী](https://example.com/blog/slug)" — never just write \
 the title as plain text, the customer has no way to open the article otherwise."""
@@ -399,6 +400,45 @@ def _search_products(query: str, min_price=None, max_price=None) -> dict:
             'url': f'/products/{p.slug}' if p.slug else None,
             'image_url': f'{django_settings.BACKEND_URL}{first_image.image.url}' if first_image else None,
         })
+    return {'products': results, 'count': len(results)}
+
+
+def _get_current_discounts(limit: int = 10) -> dict:
+    """Products with a real, currently-active price-cut (or free-delivery)
+    discount right now — distinct from search_products, which needs a name/
+    keyword to look anything up. A customer asking generically "what
+    discounts do you have" has no product name to give, and before this the
+    model had no tool for that at all, so it fell back to describing the
+    referral/first-order/cashback programs only, silently omitting any real
+    per-product sale. Scoped the same way _search_products already is
+    (AI_CHATBOT channel — see Product._active_discount): a Discount scoped
+    to just WEBSITE or just MOBILE_APP doesn't apply here, so it's excluded
+    rather than listed as something orderable via chat that it isn't."""
+    from api.services.product_service import ProductService
+    qs = ProductService().list_products(has_discount=True)[:50]
+    results = []
+    for p in qs:
+        p._channel = 'AI_CHATBOT'
+        original = p.original_price
+        effective = p.effective_price
+        if not (original > 0 and effective < original):
+            continue
+        discount_percent = str((Decimal('100') * (1 - effective / original)).quantize(Decimal('0.1')))
+        product_images = list(p.images.all())
+        first_image = product_images[0] if product_images else None
+        results.append({
+            'product_id': str(p.id),
+            'name_bn': p.name_bn,
+            'name_en': p.name_en,
+            'price': str(effective),
+            'original_price': str(original),
+            'discount_percent': discount_percent,
+            'in_stock': p.stock_on_hand > 0,
+            'url': f'/products/{p.slug}' if p.slug else None,
+            'image_url': f'{django_settings.BACKEND_URL}{first_image.image.url}' if first_image else None,
+        })
+        if len(results) >= limit:
+            break
     return {'products': results, 'count': len(results)}
 
 
@@ -1127,6 +1167,7 @@ def _create_order(
 
 _TOOL_DISPATCH = {
     'search_products': _search_products,
+    'get_current_discounts': _get_current_discounts,
     'get_delivery_charges': _get_delivery_charges,
     'get_referral_and_first_order_info': _get_referral_and_first_order_info,
     'get_cashback_tiers': _get_cashback_tiers,
@@ -1156,6 +1197,14 @@ _FUNCTION_DECLARATIONS = [
             },
             'required': ['query'],
         },
+    ),
+    types.FunctionDeclaration(
+        name='get_current_discounts',
+        description='Get products that currently have a real, active price-cut or free-delivery '
+            'discount applied right now. Use this when the customer asks generically about '
+            '"current discounts"/"চলতি ছাড়"/"কি কি ছাড় আছে" without naming a specific product — '
+            'search_products needs a name/keyword and will not surface this.',
+        parameters={'type': 'object', 'properties': {}},
     ),
     types.FunctionDeclaration(
         name='get_delivery_charges',
@@ -1469,7 +1518,7 @@ def answer(message: str, history: list[dict] | None = None, incoming_pending_ord
                 logger.error(f'Support chat tool error ({fc.name}): {e}', exc_info=True)
                 result = {'error': str(e)}
             logger.info('Support chat tool call | name=%s | args=%r | result=%r', fc.name, fc.args, result)
-            if fc.name == 'search_products' and isinstance(result, dict):
+            if fc.name in ('search_products', 'get_current_discounts') and isinstance(result, dict):
                 # Replace, not accumulate — when the model searches once
                 # broadly, isn't satisfied, and searches again with a more
                 # precise query (observed: "গোপালের" matching dozens of
