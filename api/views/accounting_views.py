@@ -178,6 +178,16 @@ def get_net_profit_report(request):
         return ApiResponse(message=str(e), errors=str(e), status_code=500)
 
 
+@api_view(['GET'])
+@permission_classes([IsAuthenticated, has_permission('reports_cashback_referral', 'view')])
+def get_cashback_referral_report(request):
+    data = _svc.get_cashback_referral_report(
+        from_date=request.query_params.get('from', ''),
+        to_date=request.query_params.get('to', ''),
+    )
+    return ApiResponse(message="Cashback & referral report retrieved", data=data)
+
+
 def _ops_date_range(request):
     return request.query_params.get('from', ''), request.query_params.get('to', '')
 

@@ -70,6 +70,7 @@ urlpatterns = [
     path('reports/expenses/',                  views.get_expense_report,         name='expense-report'),
     path('reports/sales/',                     views.get_sales_report,           name='sales-report'),
     path('reports/net-profit/',                views.get_net_profit_report,      name='net-profit-report'),
+    path('reports/cashback-referral/',         views.get_cashback_referral_report, name='cashback-referral-report'),
     path('reports/operations/repeat-purchase/',      views.get_repeat_purchase_report,        name='ops-repeat-purchase'),
     path('reports/operations/stockout-frequency/',   views.get_stockout_frequency_report,      name='ops-stockout-frequency'),
     path('reports/operations/courier-fulfillment/',  views.get_courier_fulfillment_report,     name='ops-courier-fulfillment'),

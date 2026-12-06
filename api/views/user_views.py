@@ -95,6 +95,7 @@ def _nav_registry() -> list:
             item('/admin/reports/product-stock',         'package',      'পণ্য স্টক রিপোর্ট',         'Product Stock Report', 'reports_product_stock'),
             item('/admin/reports/income',                'trending-up',  'আয় রিপোর্ট',                'Income Report', 'reports_income'),
             item('/admin/reports/expenses',              'trending-down','ব্যয় রিপোর্ট',              'Expense Report', 'reports_expenses'),
+            item('/admin/reports/cashback-referral',     'gift',         'ক্যাশব্যাক ও রেফারেল রিপোর্ট', 'Cashback & Referral Report', 'reports_cashback_referral'),
         ]),
         group('megaphone', 'মার্কেটিং', 'Marketing', [
             item('/admin/slides',                 'gallery-horizontal', 'হিরো স্লাইডার', 'Hero Slider', 'hero_slider'),

@@ -10,6 +10,7 @@ from api.models import (
     Account, JournalEntry, JournalLine, JournalLine as JL,
     SalesOrder, SalesOrderItem, User, Product, Partner, PartnerProfitPayment,
     StockMovement, SupplierPayment, LoanInvestor, LoanPayment, PendingCheckout,
+    ReferralBonus,
 )
 from api.utils.dates import local_day_start, local_day_end_exclusive, local_period_bucket, to_local
 
@@ -218,6 +219,81 @@ class AccountingService:
 
     def get_expense_report(self, account_id: str = '', from_date: str = '', to_date: str = '') -> dict:
         return self._get_ledger_report('EXPENSE', account_id, from_date, to_date)
+
+    def get_cashback_referral_report(self, from_date: str = '', to_date: str = '') -> dict:
+        """Who actually got cashback/referral money credited, and when —
+        distinct from a tier/program description, this lists real individual
+        credit events. Cashback events are read off the CASHBACK journal
+        entry deliver() posts (see OrderService.deliver/
+        _create_cashback_earned_journal) rather than SalesOrder.cashback_amount
+        directly, since that field is only an ESTIMATE set at checkout and
+        isn't actually credited to the customer's balance until delivery —
+        reading the journal instead means this only ever lists cashback that
+        was really paid out. A CASHBACK_REVERSAL entry for the same order
+        (return_order()/partial_deliver() clawing it back) is flagged rather
+        than silently dropping the row, since the credit genuinely did
+        happen at some point."""
+        cashback_entries = JournalEntry.objects.filter(reference_type='CASHBACK')
+        if from_date:
+            cashback_entries = cashback_entries.filter(created_at__gte=local_day_start(from_date))
+        if to_date:
+            cashback_entries = cashback_entries.filter(created_at__lt=local_day_end_exclusive(to_date))
+        order_ids = list(cashback_entries.values_list('reference_id', flat=True))
+        orders_by_id = {
+            o.id: o for o in SalesOrder.objects.filter(id__in=order_ids).select_related('customer__profile')
+        }
+        reversed_order_ids = set(
+            JournalEntry.objects.filter(reference_type='CASHBACK_REVERSAL', reference_id__in=order_ids)
+            .values_list('reference_id', flat=True)
+        )
+        cashback_rows = []
+        total_cashback = Decimal('0')
+        for je in cashback_entries.order_by('-created_at'):
+            order = orders_by_id.get(je.reference_id)
+            if not order or not order.customer_id:
+                continue
+            amount = order.cashback_amount
+            total_cashback += amount
+            cashback_rows.append({
+                'user_id':       str(order.customer_id),
+                'user_name_bn':  order.customer.profile.full_name_bn,
+                'user_name_en':  order.customer.profile.full_name_en,
+                'user_phone':    order.customer.phone,
+                'order_number':  order.order_number,
+                'amount':        str(amount),
+                'date':          je.created_at.isoformat(),
+                'reversed':      order.id in reversed_order_ids,
+            })
+
+        referral_qs = ReferralBonus.objects.select_related(
+            'referrer__profile', 'referred_user__profile', 'order',
+        )
+        if from_date:
+            referral_qs = referral_qs.filter(created_at__gte=local_day_start(from_date))
+        if to_date:
+            referral_qs = referral_qs.filter(created_at__lt=local_day_end_exclusive(to_date))
+        referral_rows = []
+        total_referral = Decimal('0')
+        for rb in referral_qs.order_by('-created_at'):
+            total_referral += rb.amount
+            referral_rows.append({
+                'user_id':            str(rb.referrer_id),
+                'user_name_bn':       rb.referrer.profile.full_name_bn,
+                'user_name_en':       rb.referrer.profile.full_name_en,
+                'user_phone':         rb.referrer.phone,
+                'referred_name_bn':   rb.referred_user.profile.full_name_bn,
+                'referred_name_en':   rb.referred_user.profile.full_name_en,
+                'order_number':       rb.order.order_number if rb.order else None,
+                'amount':             str(rb.amount),
+                'date':               rb.created_at.isoformat(),
+            })
+
+        return {
+            'cashback_rows':  cashback_rows,
+            'referral_rows':  referral_rows,
+            'total_cashback': str(total_cashback),
+            'total_referral': str(total_referral),
+        }
 
     def get_sales_summary(self, from_date: str, to_date: str, group_by: str) -> dict:
         # "Sales" = orders that are still a real, kept sale — excludes
