@@ -25,7 +25,7 @@ def detect_district_thana(address: str) -> dict:
     # fails fast (surfacing "detection failed") instead of leaving the admin
     # staring at a spinner for ~30s.
     client = genai.Client(api_key=s.gemini_api_key, http_options=types.HttpOptions(timeout=15000))
-    model = s.gemini_model or 'gemini-3.6-flash'
+    model = s.gemini_model or 'gemini-3.1-flash-lite'
 
     # Deciding the output script ourselves (rather than leaving it to a
     # "same language as the input" instruction) because Gemini kept drifting

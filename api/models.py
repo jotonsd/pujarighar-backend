@@ -1664,7 +1664,12 @@ class SiteSetting(models.Model):
     # AI product support chat (Gemini) — model name is admin-editable (not
     # hardcoded) since Google renames/retires free-tier model ids over time.
     gemini_api_key = models.CharField(max_length=255, blank=True, default='')
-    gemini_model   = models.CharField(max_length=64, blank=True, default='gemini-3.6-flash')
+    # gemini-3.1-flash-lite — measured meaningfully faster/more reliable
+    # than gemini-3.1-flash-lite for these quick lookup/tool-calling use cases
+    # (support chat, insights, citations, address parsing), none of which
+    # need the bigger model's extra reasoning. Still fully admin-editable
+    # from Settings if a specific use case ever needs a different model.
+    gemini_model   = models.CharField(max_length=64, blank=True, default='gemini-3.1-flash-lite')
     # Off by default — placing real orders (stock deduction, DB writes) is a
     # materially bigger risk than the read-only Q&A tools, so this needs an
     # explicit admin opt-in rather than working the moment a key is added.

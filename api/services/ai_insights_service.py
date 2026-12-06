@@ -127,7 +127,7 @@ def generate_dashboard_summary(data: dict, locale: str, cache_key: str) -> str:
     # A bounded timeout so one overloaded ("high demand") Gemini attempt
     # fails fast instead of leaving the admin staring at a spinner for ~30s.
     client = genai.Client(api_key=s.gemini_api_key, http_options=types.HttpOptions(timeout=15000))
-    model = s.gemini_model or 'gemini-3.6-flash'
+    model = s.gemini_model or 'gemini-3.1-flash-lite'
     response = client.models.generate_content(
         model=model,
         contents=[types.Content(role='user', parts=[types.Part(text=_build_prompt(data, locale))])],

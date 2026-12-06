@@ -1376,8 +1376,8 @@ def describe_image_for_search(image_bytes: bytes, mime_type: str) -> str:
     s = SiteSetting.get()
     if not s.gemini_api_key:
         return ''
-    client = genai.Client(api_key=s.gemini_api_key)
-    model = s.gemini_model or 'gemini-3.6-flash'
+    client = genai.Client(api_key=s.gemini_api_key, http_options=types.HttpOptions(timeout=15000))
+    model = s.gemini_model or 'gemini-3.1-flash-lite'
     try:
         response = client.models.generate_content(
             model=model,
@@ -1390,6 +1390,7 @@ def describe_image_for_search(image_bytes: bytes, mime_type: str) -> str:
                 )),
                 types.Part(inline_data=types.Blob(mime_type=mime_type, data=image_bytes)),
             ])],
+            config=types.GenerateContentConfig(thinking_config=types.ThinkingConfig(thinking_budget=0)),
         )
         return (response.text or '').strip()
     except Exception as e:
@@ -1417,8 +1418,8 @@ def answer(message: str, history: list[dict] | None = None, incoming_pending_ord
     if not s.gemini_api_key:
         raise RuntimeError('Gemini API key is not configured')
 
-    client = genai.Client(api_key=s.gemini_api_key)
-    model = s.gemini_model or 'gemini-3.6-flash'
+    client = genai.Client(api_key=s.gemini_api_key, http_options=types.HttpOptions(timeout=15000))
+    model = s.gemini_model or 'gemini-3.1-flash-lite'
 
     contents: list[types.Content] = []
     for turn in (history or [])[-_MAX_HISTORY_TURNS:]:
@@ -1441,6 +1442,11 @@ def answer(message: str, history: list[dict] | None = None, incoming_pending_ord
     config = types.GenerateContentConfig(
         system_instruction=system_instruction,
         tools=[types.Tool(function_declarations=function_declarations)],
+        # These are quick lookups/tool calls, not deep multi-step reasoning —
+        # extended "thinking" was adding several extra seconds per call for
+        # no real quality gain here (measured ~7s -> ~3s on the same real
+        # question with it off), and a support chat needs to feel instant.
+        thinking_config=types.ThinkingConfig(thinking_budget=0),
     )
 
     # Full prompt visibility, on request — everything sent to Gemini for this

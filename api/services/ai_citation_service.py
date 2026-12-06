@@ -59,7 +59,7 @@ def run_citation_check(force: bool = False) -> dict:
     # fails fast instead of hanging for ~30s — this runs the prompt list
     # sequentially, so an unbounded per-call wait multiplies badly.
     client = genai.Client(api_key=s.gemini_api_key, http_options=types.HttpOptions(timeout=15000))
-    model = s.gemini_model or 'gemini-3.6-flash'
+    model = s.gemini_model or 'gemini-3.1-flash-lite'
 
     results = []
     for p in PROMPTS:
