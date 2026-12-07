@@ -870,14 +870,20 @@ ALLOWED_TRANSITIONS = {
     # from ASSIGNED to ON_THE_WAY exactly as before.
     'ASSIGNED':   ['PICKED', 'RIDER_ASSIGNED', 'ON_THE_WAY'],
     'PICKED':     ['RIDER_ASSIGNED', 'ON_THE_WAY'],
-    'RIDER_ASSIGNED': ['ON_THE_WAY'],
+    # A rider can be assigned either early (right after pickup, before
+    # transit) or — as Pathao's real last-mile flow actually does — only
+    # once the parcel is already ON_THE_WAY (main-haul transit finished,
+    # a local rider now takes over for the final drop), so RIDER_ASSIGNED
+    # has to be reachable from, and lead directly into delivery from,
+    # either direction.
+    'RIDER_ASSIGNED': ['ON_THE_WAY', 'DELIVERED', 'PARTIALLY_DELIVERED'],
     # PARTIALLY_DELIVERED covers two real cases: the courier reports it
     # directly while still ON_THE_WAY, or (more common in practice) an order
     # already marked DELIVERED turns out on reconciliation to have had some
     # items rejected/returned — partial_deliver() (order_service.py) handles
     # both, reversing the already-posted payment/cashback/referral journals
     # in the second case rather than assuming a clean slate.
-    'ON_THE_WAY': ['DELIVERED', 'PARTIALLY_DELIVERED'],
+    'ON_THE_WAY': ['RIDER_ASSIGNED', 'DELIVERED', 'PARTIALLY_DELIVERED'],
     'DELIVERED':  ['RETURNED', 'PARTIALLY_DELIVERED', 'EXCHANGED'],
 }
 

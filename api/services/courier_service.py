@@ -389,10 +389,14 @@ class CourierService:
         try:
             if action == 'PICK' and order.status == 'ASSIGNED':
                 order_svc.pick_up(order, user)
-            elif action == 'RIDER_ASSIGN' and order.status in ('ASSIGNED', 'PICKED'):
-                # A rider has been handed the parcel — backfill PICKED first
-                # if the courier never sent a discrete pickup event, same
-                # reasoning as DISPATCH below.
+            elif action == 'RIDER_ASSIGN' and order.status in ('ASSIGNED', 'PICKED', 'ON_THE_WAY'):
+                # Despite the event name suggesting this fires right after
+                # pickup, Pathao's real last-mile flow actually sends it LATE
+                # — after the parcel is already ON_THE_WAY (main-haul transit
+                # done, a local rider now takes over for the final drop) —
+                # so this has to be a valid transition from any of the three,
+                # not just the early ones. Backfill PICKED only if coming
+                # from ASSIGNED; ON_THE_WAY needs no backfill.
                 if order.status == 'ASSIGNED':
                     order = order_svc.pick_up(order, user)
                 order_svc.rider_assign(order, user)
@@ -413,8 +417,10 @@ class CourierService:
                     order = order_svc.pick_up(order, user)
                 if order.status == 'PICKED':
                     order = order_svc.rider_assign(order, user)
-                if order.status == 'RIDER_ASSIGNED':
-                    order = order_svc.dispatch(order, user)
+                # RIDER_ASSIGNED and ON_THE_WAY both transition straight to
+                # DELIVERED now (RIDER_ASSIGNED commonly arrives AFTER
+                # ON_THE_WAY in practice, so there's no real "dispatch" step
+                # left to replay here).
                 delivered = order_svc.deliver(order, user)
                 mail_service.send_order_delivered(delivered)
             elif action == 'RETURN' and order.status == 'DELIVERED':
