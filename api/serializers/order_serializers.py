@@ -332,6 +332,79 @@ def _mask_name(name: str) -> str:
     return ' '.join(words)
 
 
+def _user_display(user) -> dict | None:
+    """Staff attribution for the admin-only activity feed (get_order_activity
+    below) — never used by anything a customer or delivery rider can reach,
+    unlike OrderStatusLogSerializer's changed_by_email (that one's also
+    returned by the shared get_order_status_log/OrderTrackingSerializer
+    endpoints a logged-in customer or rider can hit for their own order, so
+    it deliberately stays limited to just an email, no name/role)."""
+    if not user:
+        return None
+    profile = getattr(user, 'profile', None)
+    name = (profile.full_name_bn or profile.full_name_en) if profile else ''
+    return {
+        'id':        str(user.id),
+        'name':      name or user.email or user.phone or '',
+        'email':     user.email,
+        'role_bn':   user.role.name_bn if user.role else '',
+        'role_en':   user.role.name_en if user.role else '',
+    }
+
+
+def build_order_activity(order) -> list[dict]:
+    """Admin-only consolidated activity feed for one order — who created it,
+    who moved it through each status, who created its courier consignment —
+    distinct from the customer/rider-visible status timeline (StatusTimeline
+    on the frontend), which only ever shows status + timestamp, never staff
+    identity. Newest first, like a typical activity log."""
+    events = []
+
+    if order.is_guest:
+        creator_note_bn, creator_note_en = 'গেস্ট চেকআউট', 'Guest checkout'
+    elif order.source == 'POS':
+        creator_note_bn, creator_note_en = 'POS থেকে তৈরি', 'Created via POS'
+    else:
+        creator_note_bn, creator_note_en = 'গ্রাহক নিজে অর্ডার করেছেন', 'Customer self-checkout'
+    events.append({
+        'type':      'CREATED',
+        'label_bn':  'অর্ডার তৈরি হয়েছে',
+        'label_en':  'Order created',
+        'note_bn':   creator_note_bn,
+        'note_en':   creator_note_en,
+        'actor':     _user_display(order.created_by),
+        'at':        order.created_at.isoformat(),
+    })
+
+    for log in order.status_logs.all():
+        label_bn = _courier_status_label(order, is_bn=True) if log.to_status == 'ASSIGNED' else None
+        label_en = _courier_status_label(order, is_bn=False) if log.to_status == 'ASSIGNED' else None
+        events.append({
+            'type':      'STATUS_CHANGE',
+            'label_bn':  label_bn or STATUS_LABELS_BN.get(log.to_status, log.to_status),
+            'label_en':  label_en or STATUS_LABELS_EN.get(log.to_status, log.to_status),
+            'note_bn':   log.note_bn,
+            'note_en':   log.note_en,
+            'actor':     _user_display(log.changed_by),
+            'at':        log.changed_at.isoformat(),
+        })
+
+    consignment = getattr(order, 'courier_consignment', None)
+    if consignment:
+        events.append({
+            'type':      'COURIER_CONSIGNMENT_CREATED',
+            'label_bn':  f'{consignment.provider.name}-এ পাঠানো হয়েছে',
+            'label_en':  f'Sent to {consignment.provider.name}',
+            'note_bn':   '',
+            'note_en':   '',
+            'actor':     _user_display(consignment.created_by),
+            'at':        consignment.created_at.isoformat(),
+        })
+
+    events.sort(key=lambda e: e['at'], reverse=True)
+    return events
+
+
 class OrderTrackingSerializer(serializers.ModelSerializer):
     status_label_bn         = serializers.SerializerMethodField()
     status_label_en         = serializers.SerializerMethodField()

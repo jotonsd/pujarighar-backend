@@ -40,7 +40,7 @@ from .shipping_views import (
 )
 from .payment_views import payment_ipn, payment_success, payment_fail, payment_cancel
 from .order_views import (
-    list_orders, get_order, get_order_tracking, get_order_status_log,
+    list_orders, get_order, get_order_tracking, get_order_status_log, get_order_activity,
     track_by_order_number,
     confirm_order, pack_order, assign_delivery, pick_up_order, dispatch_order,
     deliver_order, partial_deliver_order, return_order, cancel_order, pay_order, pos_create_order,

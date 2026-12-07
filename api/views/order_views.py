@@ -12,6 +12,7 @@ from api.serializers.order_serializers import (
     SalesOrderSerializer, OrderStatusLogSerializer,
     OrderTrackingSerializer, AssignDeliverySerializer, OrderCancelSerializer,
     AddOrderItemSerializer, PartialDeliverSerializer, CreateExchangeSerializer,
+    build_order_activity,
 )
 from api.services.order_service import OrderService
 from api.services import mail_service
@@ -170,6 +171,25 @@ def get_order_status_log(request, pk):
             pass
         logs = OrderStatusLog.objects.filter(order=order).order_by('changed_at')
         return ApiResponse(message="Status log retrieved", data=OrderStatusLogSerializer(logs, many=True).data)
+    except SalesOrder.DoesNotExist:
+        return ApiResponse(message="Order not found", errors="Not found", status_code=404)
+
+
+@api_view(['GET'])
+@permission_classes([IsAuthenticated])
+def get_order_activity(request, pk):
+    """Admin/Warehouse-only — who created this order and who actioned each
+    status change, distinct from get_order_status_log above (which a
+    CUSTOMER or DELIVERY rider can also reach for their own order, so it
+    never carries staff names)."""
+    role = request.user.role.code
+    if role not in ('ADMIN', 'WAREHOUSE'):
+        return ApiResponse(message="Permission denied", errors="Forbidden", status_code=403)
+    try:
+        order = SalesOrder.objects.select_related('created_by__profile', 'created_by__role', 'courier_consignment__provider', 'courier_consignment__created_by__profile', 'courier_consignment__created_by__role').prefetch_related(
+            'status_logs__changed_by__profile', 'status_logs__changed_by__role',
+        ).get(pk=pk)
+        return ApiResponse(message="Activity retrieved", data=build_order_activity(order))
     except SalesOrder.DoesNotExist:
         return ApiResponse(message="Order not found", errors="Not found", status_code=404)
 

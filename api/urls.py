@@ -124,6 +124,7 @@ urlpatterns = [
     path('orders/<uuid:pk>/',                    views.get_order,          name='order-detail'),
     path('orders/<uuid:pk>/tracking/',           views.get_order_tracking, name='order-tracking'),
     path('orders/<uuid:pk>/status-log/',         views.get_order_status_log, name='order-status-log'),
+    path('orders/<uuid:pk>/activity/',           views.get_order_activity,   name='order-activity'),
     path('orders/<uuid:pk>/confirm/',            views.confirm_order,      name='order-confirm'),
     path('orders/<uuid:pk>/pack/',               views.pack_order,         name='order-pack'),
     path('orders/<uuid:pk>/assign-delivery/',    views.assign_delivery,    name='order-assign-delivery'),
