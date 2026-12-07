@@ -412,15 +412,21 @@ def carrybee_webhook(request):
         logger.warning('Carrybee webhook rejected: no CARRYBEE provider configured')
         return ApiResponse(message='Invalid or missing signature', errors='Unauthorized', status_code=401)
 
-    # Unlike Pathao (which generates its own one-time verification secret on
-    # ITS dashboard for us to echo back, separate from the secret WE
-    # generate for ongoing events), Carrybee's docs describe a single secret
-    # WE configure on their "Webhook Integration" page — same shape as
-    # Steadfast's static Bearer token, just carried in this header instead.
-    # It's echoed back on every response (including this check) since
-    # Carrybee's docs require it echoed specifically for "the integration
-    # event", and no payload field distinguishes that one from a real event.
+    # Carrybee's one-time setup probe (payload {"event": "webhook.integration"},
+    # sent when the webhook form is submitted on their dashboard) carries a
+    # random challenge value in this header, NOT the secret we configured —
+    # it just wants that exact value echoed back with 202, to prove the URL
+    # is reachable. Every REAL event afterward carries the actual secret WE
+    # pasted into their "Webhook Secret" field (webhook_secret_encrypted),
+    # which we do verify.
     header_secret = request.META.get('HTTP_X_CB_WEBHOOK_INTEGRATION_HEADER', '')
+    if request.data.get('event') == 'webhook.integration':
+        return ApiResponse(
+            message='Webhook received successfully.',
+            status_code=202,
+            headers={'X-CB-Webhook-Integration-Header': header_secret},
+        )
+
     expected = decrypt_token(provider.webhook_secret_encrypted)
     if not header_secret or not expected or header_secret != expected:
         logger.warning(f'Carrybee webhook rejected: secret mismatch (got {header_secret[:8] + "..." if header_secret else "(empty)"})')
