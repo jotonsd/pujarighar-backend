@@ -13,6 +13,7 @@ from api.services.courier.registry import get_courier_service
 from api.services.notification_recipients import get_notified_users
 from api.services.notification_ws import broadcast_notifications
 from api.services.order_service import OrderService
+from api.services.system_users import get_courier_system_user
 from api.services.telegram_service import send_courier_telegram_message
 from api.utils.journal_number import next_entry_number
 
@@ -304,8 +305,6 @@ class CourierService:
         }
         return ', '.join(f'{k.replace("_", " ").title()}: {v}' for k, v in extra.items())
 
-    def _get_system_user(self) -> User:
-        return User.objects.filter(role__code='ADMIN').first()
 
     def _acct(self, code: str):
         try:
@@ -384,7 +383,7 @@ class CourierService:
         if not action:
             return
         order = consignment.order
-        user = self._get_system_user()
+        user = get_courier_system_user(consignment.provider)
         order_svc = OrderService()
         try:
             if action == 'PICK' and order.status == 'ASSIGNED':
@@ -501,7 +500,7 @@ class CourierService:
             # Gated to the same action as the self-delivery expense (only
             # ever posted from OrderService.deliver()).
             if action == 'DELIVER':
-                self._post_delivery_expense_if_needed(consignment, self._get_system_user())
+                self._post_delivery_expense_if_needed(consignment, get_courier_system_user(consignment.provider))
         self._notify_admins(consignment, tracking_message=message)
 
     @transaction.atomic
@@ -558,7 +557,7 @@ class CourierService:
         # gated to the same action as the self-delivery expense (only ever
         # posted from OrderService.deliver()).
         if action == 'DELIVER':
-            self._post_delivery_expense_if_needed(consignment, self._get_system_user())
+            self._post_delivery_expense_if_needed(consignment, get_courier_system_user(consignment.provider))
         # Every webhook hit notifies admins, no exceptions — including
         # order.created, even though that moment is also visible immediately
         # in the UI response to "Send to Courier" (this is Pathao's own
@@ -619,7 +618,7 @@ class CourierService:
         action = self._CARRYBEE_EVENT_ACTIONS.get(event)
         self._apply_courier_status_to_order(consignment, action)
         if action == 'DELIVER':
-            self._post_delivery_expense_if_needed(consignment, self._get_system_user())
+            self._post_delivery_expense_if_needed(consignment, get_courier_system_user(consignment.provider))
         self._notify_admins(consignment, extra_note=extra_note)
 
     def notify_webhook_verified(self, provider: CourierProvider) -> None:

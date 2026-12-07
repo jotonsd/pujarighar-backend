@@ -12,6 +12,7 @@ from api.models import (
 )
 from api.services.notification_recipients import get_notified_users
 from api.services.notification_ws import broadcast_notifications
+from api.services.system_users import get_system_user
 from api.utils.order_number import generate_order_number
 from api.utils.journal_number import next_entry_number
 
@@ -307,7 +308,7 @@ class GuestCheckoutService:
     # ── helpers ───────────────────────────────────────────────────────────────
 
     def _get_system_user(self):
-        return User.objects.filter(role__code='ADMIN').first()
+        return get_system_user()
 
     def _validate_stock(self, product, quantity: Decimal, variant=None) -> None:
         # select_for_update() locks the Product/ProductVariant ROW itself
