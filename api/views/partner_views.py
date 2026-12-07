@@ -227,7 +227,16 @@ def list_partner_payments(_request, pk):
     # showing up at all.
     payments_by_month = {(p.year, p.month): p for p in payments}
     today = timezone.localdate()
-    start = partner.created_at.date().replace(day=1)
+    # First payable month is the one AFTER they joined, not the join month
+    # itself — someone added partway through December didn't earn a share
+    # of December's profit (mostly booked before they had any equity), so
+    # their first eligible month is January.
+    joined = partner.created_at.date()
+    start_year, start_month = joined.year, joined.month + 1
+    if start_month > 12:
+        start_month = 1
+        start_year += 1
+    start = date(start_year, start_month, 1)
     equity_pct = Decimal(str(partner.equity_percentage))
     months = []
     for y, m in _month_range(start, today):
