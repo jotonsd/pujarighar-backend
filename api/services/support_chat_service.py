@@ -229,6 +229,13 @@ def _find_products(query: str, limit: int = 8, min_price=None, max_price=None) -
         word_q = (
             Q(name_bn__icontains=word) | Q(name_en__icontains=word)
             | Q(description_bn__icontains=word) | Q(description_en__icontains=word)
+            # A customer naming a whole CATEGORY (e.g. "পূজার থালি") should
+            # match every product in it, even though that category word
+            # usually never repeats inside each individual product's own
+            # name/description — those tend to be specific ("পিতলের থালি –
+            # ৮ ইঞ্চি"), not a restatement of the category they're filed
+            # under.
+            | Q(category__name_bn__icontains=word) | Q(category__name_en__icontains=word)
         )
         word_filter |= word_q
         match_score = match_score + Case(When(word_q, then=Value(1)), default=Value(0), output_field=IntegerField())
@@ -358,6 +365,7 @@ def _find_products(query: str, limit: int = 8, min_price=None, max_price=None) -
             | Q(description_bn__icontains=w) | Q(description_en__icontains=w)
             | Q(variants__attribute_values__attribute_value__value_en__iexact=w)
             | Q(variants__attribute_values__attribute_value__value_bn__iexact=w)
+            | Q(category__name_bn__icontains=w) | Q(category__name_en__icontains=w)
         ).distinct().count()
         for w in lw_words
     }
@@ -381,6 +389,9 @@ def _find_products(query: str, limit: int = 8, min_price=None, max_price=None) -
                     prod_variant_words.add(val.value_bn.lower())
                 if val.value_en:
                     prod_variant_words.add(val.value_en.lower())
+        prod_category_words = (
+            _word_set(f'{p.category.name_bn} {p.category.name_en}') if p.category else set()
+        )
         score = 0.0
         for w in lw_words:
             weight = total_active / max(1, word_freq[w])
@@ -391,7 +402,13 @@ def _find_products(query: str, limit: int = 8, min_price=None, max_price=None) -
             # telling two color/size siblings apart.
             if w in prod_name_words or w in prod_variant_words:
                 score += 3.0 * weight
-            elif w in prod_desc_words:
+            # Weighted like a description hit, not a name hit — naming a
+            # category is real evidence (e.g. "থালি" -> everything filed
+            # under Puja Thali) but weaker than the word appearing in the
+            # product's OWN name, since every product sharing that category
+            # would otherwise score identically regardless of how well each
+            # one individually matches the rest of the query.
+            elif w in prod_desc_words or w in prod_category_words:
                 score += 1.0 * weight
         return score
 
