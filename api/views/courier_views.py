@@ -151,12 +151,14 @@ def delivery_partners(request):
     """Public — the cart/checkout page (including anonymous guest checkout)
     shows the active couriers as "our delivery partners". Name and logo
     only, never any of the provider's credentials or config."""
-    # Pathao shown first (storefront preference), everything else in
-    # creation order after it — there's no general display-order field on
-    # CourierProvider, so this is a one-off pin rather than a real sort key.
+    # Fixed storefront display order (Pathao, Carrybee, Steadfast), anything
+    # else in creation order after that — there's no general display-order
+    # field on CourierProvider, so this is a one-off pin rather than a real
+    # sort key.
+    _DISPLAY_ORDER = {'PATHAO': 0, 'CARRYBEE': 1, 'STEADFAST': 2}
     partners = sorted(
         CourierProvider.objects.filter(is_active=True).order_by('id'),
-        key=lambda p: (p.code != 'PATHAO', p.id),
+        key=lambda p: (_DISPLAY_ORDER.get(p.code, 99), p.id),
     )
     return ApiResponse(message='Delivery partners retrieved', data=[
         {
