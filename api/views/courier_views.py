@@ -413,18 +413,22 @@ def carrybee_webhook(request):
         return ApiResponse(message='Invalid or missing signature', errors='Unauthorized', status_code=401)
 
     # Carrybee's one-time setup probe (payload {"event": "webhook.integration"},
-    # sent when the webhook form is submitted on their dashboard) carries a
-    # random challenge value in this header, NOT the secret we configured —
-    # it just wants that exact value echoed back with 202, to prove the URL
-    # is reachable. Every REAL event afterward carries the actual secret WE
-    # pasted into their "Webhook Secret" field (webhook_secret_encrypted),
-    # which we do verify.
+    # sent when the webhook form is submitted on their dashboard) does NOT
+    # carry the value to echo in the request at all — Carrybee's dashboard
+    # shows a fixed verification value when you open the "Add Webhook" form,
+    # and our endpoint has to return that exact value back as this header
+    # (same shape as Pathao's one-time dashboard-shown verification secret,
+    # stored in webhook_verification_secret, separate from the real ongoing
+    # event secret in webhook_secret_encrypted).
     header_secret = request.META.get('HTTP_X_CB_WEBHOOK_INTEGRATION_HEADER', '')
     if request.data.get('event') == 'webhook.integration':
+        if not provider.webhook_verification_secret:
+            logger.warning('Carrybee webhook integration check failed: no webhook_verification_secret configured for this provider')
+            return ApiResponse(message='Not configured', errors='webhook_verification_secret is not set', status_code=500)
         return ApiResponse(
             message='Webhook received successfully.',
             status_code=202,
-            headers={'X-CB-Webhook-Integration-Header': header_secret},
+            headers={'X-CB-Webhook-Integration-Header': provider.webhook_verification_secret},
         )
 
     expected = decrypt_token(provider.webhook_secret_encrypted)
