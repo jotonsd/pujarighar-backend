@@ -147,3 +147,38 @@ class NotificationConsumer(AsyncJsonWebsocketConsumer):
 
     async def notify(self, event):
         await self.send_json({'type': 'notification', 'notification': event['notification']})
+
+
+class PosPairConsumer(AsyncJsonWebsocketConsumer):
+    """Relays a phone's product-QR scan to the desktop POS tab paired with
+    it. Deliberately unauthenticated on both ends — the random pairing code
+    itself (a UUID4 the desktop generates client-side) is the only access
+    control, same trust model as a one-time pairing link. This consumer only
+    ever relays a scanned code string, never product data — the desktop's
+    actual product lookup (GET /api/products/scan/) stays gated by
+    IsAuthenticated + has_permission('pos', 'create').
+    """
+
+    async def connect(self):
+        code = self.scope['url_route']['kwargs']['code']
+        self.group_name = f'pos_pair_{code}'
+        await self.channel_layer.group_add(self.group_name, self.channel_name)
+        await self.accept()
+
+    async def disconnect(self, code):
+        if hasattr(self, 'group_name'):
+            await self.channel_layer.group_discard(self.group_name, self.channel_name)
+
+    async def receive_json(self, content, **kwargs):
+        # This group is reachable by any anonymous client that knows the
+        # code, so only ever relay a well-formed scan message — never
+        # arbitrary payloads.
+        if content.get('type') != 'scan':
+            return
+        raw = content.get('code')
+        if not isinstance(raw, str) or not raw or len(raw) > 2000:
+            return
+        await self.channel_layer.group_send(self.group_name, {'type': 'pos.scan', 'code': raw})
+
+    async def pos_scan(self, event):
+        await self.send_json({'type': 'scan', 'code': event['code']})
