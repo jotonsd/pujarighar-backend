@@ -1,7 +1,7 @@
 import logging
 from decimal import ROUND_CEILING, Decimal
 from django.db import transaction
-from django.db.models import DecimalField, Exists, F, OuterRef, Subquery, Sum, Value
+from django.db.models import DecimalField, Exists, F, OuterRef, Q, Subquery, Sum, Value
 from django.db.models.functions import Coalesce
 from django.utils import timezone
 from rest_framework.exceptions import ValidationError
@@ -102,6 +102,18 @@ class OrderService:
             qs = qs.filter(shipping_phone__icontains=params['phone'])
         if params.get('name'):
             qs = qs.filter(shipping_name_bn__icontains=params['name'])
+        if params.get('q'):
+            # Single free-text box (admin's Cmd/Ctrl+K quick-search) — OR's
+            # across every field a staff member might actually be typing,
+            # since they rarely know in advance which one they have (an
+            # order number, a phone digit string, a customer's name, or a
+            # fragment of their address).
+            q = params['q']
+            qs = qs.filter(
+                Q(order_number__icontains=q) | Q(shipping_phone__icontains=q)
+                | Q(shipping_name_bn__icontains=q) | Q(shipping_name_en__icontains=q)
+                | Q(shipping_address_bn__icontains=q) | Q(shipping_address_en__icontains=q)
+            )
         if params.get('source'):
             qs = qs.filter(source=params['source'])
         if params.get('customer') and role == 'ADMIN':
@@ -328,6 +340,15 @@ class OrderService:
         order.delivery.picked_up_at = timezone.now()
         order.delivery.save(update_fields=['picked_up_at'])
         return order
+
+    def rider_assign(self, order: SalesOrder, user: User) -> SalesOrder:
+        """Courier-only waypoint (currently Pathao's order.assigned-for-
+        delivery webhook event only — see CourierService.handle_pathao_webhook)
+        — a rider has been handed the parcel for the last-mile drop, distinct
+        from the more generic ON_THE_WAY. No delivery-timestamp side effect
+        of its own; dispatch() below still sets picked_up_at as a fallback
+        if this path skipped PICKED."""
+        return self._transition(order, 'RIDER_ASSIGNED', user)
 
     def dispatch(self, order: SalesOrder, user: User) -> SalesOrder:
         order = self._transition(order, 'ON_THE_WAY', user)
@@ -1616,6 +1637,7 @@ class OrderService:
             'PACKED':     {'bn': 'প্যাক হয়েছে',           'en': 'Packed'},
             'ASSIGNED':   {'bn': 'ডেলিভারি এসাইন্ড হয়েছে', 'en': 'Delivery Assigned'},
             'PICKED':     {'bn': 'পিকআপ হয়েছে',           'en': 'Picked Up'},
+            'RIDER_ASSIGNED': {'bn': 'রাইডার নির্ধারিত হয়েছে', 'en': 'Rider Assigned'},
             'ON_THE_WAY': {'bn': 'পথে আছে',               'en': 'Out for Delivery'},
             'DELIVERED':  {'bn': 'ডেলিভারি হয়েছে',        'en': 'Delivered'},
             'RETURNED':   {'bn': 'ফেরত হয়েছে',            'en': 'Returned'},

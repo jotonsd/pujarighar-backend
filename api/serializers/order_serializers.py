@@ -90,9 +90,7 @@ class OrderStatusLogSerializer(serializers.ModelSerializer):
             'PICKED': 'পিকড', 'ON_THE_WAY': 'পথে আছে', 'DELIVERED': 'ডেলিভারড',
             'PARTIALLY_DELIVERED': 'আংশিক ডেলিভারি হয়েছে',
             'RETURNED': 'ফেরত', 'CANCELLED': 'বাতিল',
-            # Informational-only marker (see courier_service.handle_pathao_webhook) —
-            # not a real SalesOrder.status value, just a timeline entry.
-            'RIDER_ASSIGNED': 'ডেলিভারির জন্য রাইডার নির্ধারিত হয়েছে',
+            'RIDER_ASSIGNED': 'রাইডার নির্ধারিত হয়েছে',
         }
         if obj.to_status == 'ASSIGNED':
             courier_label = _courier_status_label(obj.order, is_bn=True)
@@ -107,7 +105,7 @@ class OrderStatusLogSerializer(serializers.ModelSerializer):
             'PICKED': 'Picked', 'ON_THE_WAY': 'Transit', 'DELIVERED': 'Delivered',
             'PARTIALLY_DELIVERED': 'Partially Delivered',
             'RETURNED': 'Returned', 'CANCELLED': 'Cancelled',
-            'RIDER_ASSIGNED': 'Rider Assigned for Delivery',
+            'RIDER_ASSIGNED': 'Rider Assigned',
         }
         if obj.to_status == 'ASSIGNED':
             courier_label = _courier_status_label(obj.order, is_bn=False)
@@ -294,13 +292,15 @@ class SalesOrderSerializer(serializers.ModelSerializer):
 
 STATUS_LABELS_BN = {
     'PENDING':'পেন্ডিং', 'CONFIRMED':'নিশ্চিত', 'PACKED':'প্যাক হয়েছে',
-    'ASSIGNED':'এসাইন্ড', 'PICKED':'পিকড', 'ON_THE_WAY':'পথে আছে',
+    'ASSIGNED':'এসাইন্ড', 'PICKED':'পিকড',
+    'RIDER_ASSIGNED':'রাইডার নির্ধারিত', 'ON_THE_WAY':'পথে আছে',
     'DELIVERED':'ডেলিভারড', 'PARTIALLY_DELIVERED':'আংশিক ডেলিভারি হয়েছে',
     'RETURNED':'ফেরত', 'EXCHANGED':'বিনিময় হয়েছে', 'CANCELLED':'বাতিল',
 }
 STATUS_LABELS_EN = {
     'PENDING':'Pending', 'CONFIRMED':'Confirmed', 'PACKED':'Packed',
-    'ASSIGNED':'Assigned', 'PICKED':'Picked', 'ON_THE_WAY':'Transit',
+    'ASSIGNED':'Assigned', 'PICKED':'Picked',
+    'RIDER_ASSIGNED':'Rider Assigned', 'ON_THE_WAY':'Transit',
     'DELIVERED':'Delivered', 'PARTIALLY_DELIVERED':'Partially Delivered',
     'RETURNED':'Returned', 'EXCHANGED':'Exchanged', 'CANCELLED':'Cancelled',
 }

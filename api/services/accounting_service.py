@@ -452,13 +452,6 @@ class AccountingService:
             for m in all_months
         ]
 
-        # Order status breakdown
-        statuses = ['PENDING', 'CONFIRMED', 'PACKED', 'ASSIGNED', 'PICKED', 'ON_THE_WAY', 'DELIVERED', 'PARTIALLY_DELIVERED', 'EXCHANGED', 'RETURNED', 'CANCELLED']
-        status_breakdown = [
-            {'status': s, 'count': SalesOrder.objects.filter(status=s).count()}
-            for s in statuses
-        ]
-
         # ── This month vs last month ──────────────────────────────────────────
         from datetime import timedelta
         month_start   = today.replace(day=1)
@@ -483,6 +476,24 @@ class AccountingService:
         period_days  = (period_end - period_start).days + 1
         prev_period_end   = period_start - timedelta(days=1)
         prev_period_start = prev_period_end - timedelta(days=period_days - 1)
+
+        # Order status breakdown — scoped to the same dashboard date-range
+        # dropdown as the stat cards above, not every order ever placed.
+        # Previously unfiltered/all-time, which made "৫৩ ডেলিভারি হয়েছে"
+        # mean nothing in relation to whatever period was actually selected
+        # on the rest of the page.
+        statuses = ['PENDING', 'CONFIRMED', 'PACKED', 'ASSIGNED', 'PICKED', 'RIDER_ASSIGNED', 'ON_THE_WAY', 'DELIVERED', 'PARTIALLY_DELIVERED', 'EXCHANGED', 'RETURNED', 'CANCELLED']
+        status_breakdown = [
+            {
+                'status': s,
+                'count': SalesOrder.objects.filter(
+                    status=s,
+                    created_at__gte=local_day_start(period_start),
+                    created_at__lt=local_day_end_exclusive(period_end),
+                ).count(),
+            }
+            for s in statuses
+        ]
 
         def _rev(date_from, date_to):
             # Every REVENUE-type account, not just Sales Revenue (4000) —

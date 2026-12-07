@@ -1,11 +1,13 @@
 from api.models import CourierProvider
 from .base import BaseCourierService
+from .carrybee import CarrybeeCourierService
 from .pathao import PathaoCourierService
 from .steadfast import SteadfastCourierService
 
 PROVIDER_REGISTRY: dict[str, type[BaseCourierService]] = {
     'STEADFAST': SteadfastCourierService,
     'PATHAO': PathaoCourierService,
+    'CARRYBEE': CarrybeeCourierService,
 }
 
 

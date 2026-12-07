@@ -6,7 +6,7 @@ from rest_framework.exceptions import ValidationError
 
 from api.models import (
     Account, CourierConsignment, CourierProvider, CourierReturnRequest, CourierTrackingEvent,
-    JournalEntry, JournalLine, Notification, OrderStatusLog, SalesOrder, User,
+    JournalEntry, JournalLine, Notification, SalesOrder, User,
 )
 from api.services import mail_service
 from api.services.courier.registry import get_courier_service
@@ -212,8 +212,35 @@ class CourierService:
     _PATHAO_EVENT_ACTIONS = {
         'order.picked': 'PICK',
         'order.at-the-sorting-hub': 'PICK',
+        # A rider has actually been handed the parcel for the last-mile
+        # drop — its own real order.status (RIDER_ASSIGNED), distinct from
+        # the more generic "in transit" below. See ALLOWED_TRANSITIONS.
+        'order.assigned-for-delivery': 'RIDER_ASSIGN',
         'order.in-transit': 'DISPATCH',
-        'order.assigned-for-delivery': 'DISPATCH',
+        'order.delivered': 'DELIVER',
+        'order.returned': 'RETURN',
+        'order.returned-to-merchant': 'RETURN',
+    }
+
+    # Carrybee's webhook "event" values -> the same action vocabulary —
+    # Carrybee's pipeline is conceptually identical to Pathao's (several
+    # event slugs are even spelled identically: order.assigned-for-delivery,
+    # order.in-transit, order.delivered, order.returned, order.at-the-
+    # sorting-hub, order.returned-to-merchant), so the same action choices
+    # apply for the same reasons documented above _PATHAO_EVENT_ACTIONS.
+    # The extra intermediate hub events Carrybee has that Pathao doesn't
+    # (on-the-way-to-central-warehouse, at-central-warehouse, received-at-
+    # last-mile-hub) all map to PICK too — each is just further proof the
+    # parcel is already in the courier's custody, well before a rider is
+    # actually assigned for the last-mile drop.
+    _CARRYBEE_EVENT_ACTIONS = {
+        'order.picked': 'PICK',
+        'order.at-the-sorting-hub': 'PICK',
+        'order.on-the-way-to-central-warehouse': 'PICK',
+        'order.at-central-warehouse': 'PICK',
+        'order.received-at-last-mile-hub': 'PICK',
+        'order.assigned-for-delivery': 'RIDER_ASSIGN',
+        'order.in-transit': 'DISPATCH',
         'order.delivered': 'DELIVER',
         'order.returned': 'RETURN',
         'order.returned-to-merchant': 'RETURN',
@@ -221,7 +248,10 @@ class CourierService:
 
     # Pathao's raw event slugs read poorly in an admin notification
     # ("order.in-transit") — human-friendly labels for every event Pathao's
-    # webhook can send, matching their own dashboard's event names.
+    # webhook can send, matching their own dashboard's event names. Shared
+    # with Carrybee below (_notify_admins has no per-provider branching) —
+    # several slugs are spelled identically between the two, the rest
+    # (Carrybee-only) are just added alongside.
     _PATHAO_EVENT_LABELS = {
         'order.created': ('অর্ডার তৈরি হয়েছে', 'Order Created'),
         'order.updated': ('অর্ডার আপডেট হয়েছে', 'Order Updated'),
@@ -245,6 +275,14 @@ class CourierService:
         'order.return-id-created': ('রিটার্ন আইডি তৈরি হয়েছে', 'Return ID Created'),
         'order.return-in-transit': ('রিটার্ন ট্রানজিটে আছে', 'Return In Transit'),
         'order.returned-to-merchant': ('মার্চেন্টের কাছে ফেরত এসেছে', 'Returned to Merchant'),
+        # Carrybee-only slugs (not spelled the same as any Pathao event above).
+        'order.create-failed': ('অর্ডার তৈরি ব্যর্থ হয়েছে', 'Order Create Failed'),
+        'order.on-the-way-to-central-warehouse': ('কেন্দ্রীয় গুদামের পথে', 'On the Way to Central Warehouse'),
+        'order.at-central-warehouse': ('কেন্দ্রীয় গুদামে পৌঁছেছে', 'At Central Warehouse'),
+        'order.delivery-on-hold': ('ডেলিভারি হোল্ডে আছে', 'Delivery on Hold'),
+        'order.exchange': ('এক্সচেঞ্জ হয়েছে', 'Exchanged'),
+        'order.returned-at-sorting': ('সর্টিংয়ে ফেরত এসেছে', 'Returned at Sorting'),
+        'order.returned-in-transit': ('ফেরত ট্রানজিটে আছে', 'Returned In Transit'),
     }
 
     # Structural/noise fields present on every Pathao webhook payload (either
@@ -351,19 +389,31 @@ class CourierService:
         try:
             if action == 'PICK' and order.status == 'ASSIGNED':
                 order_svc.pick_up(order, user)
-            elif action == 'DISPATCH' and order.status in ('ASSIGNED', 'PICKED'):
+            elif action == 'RIDER_ASSIGN' and order.status in ('ASSIGNED', 'PICKED'):
+                # A rider has been handed the parcel — backfill PICKED first
+                # if the courier never sent a discrete pickup event, same
+                # reasoning as DISPATCH below.
+                if order.status == 'ASSIGNED':
+                    order = order_svc.pick_up(order, user)
+                order_svc.rider_assign(order, user)
+            elif action == 'DISPATCH' and order.status in ('ASSIGNED', 'PICKED', 'RIDER_ASSIGNED'):
                 # A later-stage event (in-transit, at-the-sorting-hub, ...)
-                # arriving while still ASSIGNED means the courier skipped
-                # sending a discrete pickup event — the package obviously
-                # was picked up regardless, so backfill PICKED first rather
-                # than jumping straight to ON_THE_WAY and losing that step.
+                # arriving while still ASSIGNED/PICKED means the courier
+                # skipped sending a discrete pickup/rider-assigned event —
+                # the package obviously got that far regardless, so backfill
+                # those waypoints first rather than jumping straight to
+                # ON_THE_WAY and losing that history.
                 if order.status == 'ASSIGNED':
                     order = order_svc.pick_up(order, user)
+                if order.status == 'PICKED':
+                    order = order_svc.rider_assign(order, user)
                 order_svc.dispatch(order, user)
-            elif action == 'DELIVER' and order.status in ('ASSIGNED', 'PICKED', 'ON_THE_WAY'):
+            elif action == 'DELIVER' and order.status in ('ASSIGNED', 'PICKED', 'RIDER_ASSIGNED', 'ON_THE_WAY'):
                 if order.status == 'ASSIGNED':
                     order = order_svc.pick_up(order, user)
-                if order.status in ('ASSIGNED', 'PICKED'):
+                if order.status == 'PICKED':
+                    order = order_svc.rider_assign(order, user)
+                if order.status == 'RIDER_ASSIGNED':
                     order = order_svc.dispatch(order, user)
                 delivered = order_svc.deliver(order, user)
                 mail_service.send_order_delivered(delivered)
@@ -485,26 +535,15 @@ class CourierService:
         logger.info(f'Pathao webhook applied to consignment {consignment.id} ({event})')
 
         action = self._PATHAO_EVENT_ACTIONS.get(event)
+        # order.assigned-for-delivery (-> RIDER_ASSIGN action) now advances
+        # SalesOrder.status to its own real RIDER_ASSIGNED value via
+        # _apply_courier_status_to_order/OrderService.rider_assign — which
+        # already creates the OrderStatusLog entry (_transition does, same
+        # as every other status change). Steadfast has no equivalent
+        # granular signal (see _STEADFAST_STATUS_ACTIONS' notes on its
+        # single 'pending' status covering this whole span), so this is
+        # Pathao-only by construction.
         self._apply_courier_status_to_order(consignment, action)
-        # order.assigned-for-delivery means a rider has actually been handed
-        # the parcel for the last-mile drop — a meaningfully different
-        # moment from the generic "In Transit" (order.in-transit) that
-        # usually already got the order to ON_THE_WAY, but one our own
-        # state machine has no separate status for (it's still just
-        # ON_THE_WAY). Logged as its own informational timeline entry
-        # instead of a real SalesOrder.status transition, so the customer
-        # sees "Rider Assigned" without inventing a new order status this
-        # app-wide state machine would otherwise need to know about.
-        # Steadfast has no equivalent granular signal (see
-        # _STEADFAST_STATUS_ACTIONS' notes on its single 'pending' status
-        # covering this whole span), so this is Pathao-only by construction.
-        if event == 'order.assigned-for-delivery' and not consignment.order.status_logs.filter(to_status='RIDER_ASSIGNED').exists():
-            OrderStatusLog.objects.create(
-                order=consignment.order,
-                from_status=consignment.order.status,
-                to_status='RIDER_ASSIGNED',
-                changed_by=self._get_system_user(),
-            )
         # Pathao includes a delivery_fee on intermediate events too (e.g.
         # order.assigned-for-delivery, fired when a rider is assigned —
         # well before the parcel is actually delivered), not just on
@@ -520,6 +559,61 @@ class CourierService:
         # independent confirmation of the same thing, worth surfacing too).
         # extra_note surfaces any extra field Pathao sent on this event
         # (rider info, hub, etc.) alongside the usual "now **status**" label.
+        self._notify_admins(consignment, extra_note=extra_note)
+
+    # Structural/noise fields present on every Carrybee webhook payload —
+    # same reasoning as _PATHAO_KNOWN_KEYS above.
+    _CARRYBEE_KNOWN_KEYS = {
+        'consignment_id', 'merchant_order_id', 'event', 'collected_amount',
+        'delivery_fee', 'cod_fee', 'reason', 'remarks', 'timestamptz', 'store_id',
+    }
+
+    def _carrybee_extra_note(self, payload: dict) -> str:
+        extra = {
+            k: v for k, v in payload.items()
+            if k not in self._CARRYBEE_KNOWN_KEYS and v not in (None, '', [], {})
+        }
+        return ', '.join(f'{k.replace("_", " ").title()}: {v}' for k, v in extra.items())
+
+    @transaction.atomic
+    def handle_carrybee_webhook(self, payload: dict) -> None:
+        """Carrybee pushes one event per status change (order.created,
+        order.in-transit, order.assigned-for-delivery, order.delivered,
+        order.returned, ...) — same shape and same auto-advance mapping as
+        handle_pathao_webhook above (see _CARRYBEE_EVENT_ACTIONS)."""
+        consignment_id = str(payload.get('consignment_id', ''))
+        merchant_order_id = payload.get('merchant_order_id', '')
+        event = payload.get('event', '')
+
+        consignment = CourierConsignment.objects.filter(consignment_id=consignment_id).select_related('order').first()
+        if not consignment and merchant_order_id:
+            consignment = CourierConsignment.objects.filter(order__order_number=merchant_order_id).select_related('order').first()
+        if not consignment:
+            logger.warning(f'Carrybee webhook: no consignment found for consignment_id={consignment_id} merchant_order_id={merchant_order_id}')
+            return
+
+        consignment.status = event or consignment.status
+        if 'collected_amount' in payload:
+            consignment.cod_amount = Decimal(str(payload.get('collected_amount') or 0))
+        if 'delivery_fee' in payload:
+            consignment.delivery_charge = Decimal(str(payload.get('delivery_fee') or 0))
+        consignment.raw_response = {**consignment.raw_response, 'last_webhook': payload}
+        consignment.save()
+
+        extra_note = self._carrybee_extra_note(payload)
+        message = payload.get('reason', '') or payload.get('remarks', '') or extra_note
+        CourierTrackingEvent.objects.create(
+            consignment=consignment,
+            status=event,
+            message=message,
+            source='WEBHOOK',
+        )
+        logger.info(f'Carrybee webhook applied to consignment {consignment.id} ({event})')
+
+        action = self._CARRYBEE_EVENT_ACTIONS.get(event)
+        self._apply_courier_status_to_order(consignment, action)
+        if action == 'DELIVER':
+            self._post_delivery_expense_if_needed(consignment, self._get_system_user())
         self._notify_admins(consignment, extra_note=extra_note)
 
     def notify_webhook_verified(self, provider: CourierProvider) -> None:

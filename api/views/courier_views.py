@@ -55,6 +55,8 @@ def providers(request):
         provider.username_encrypted = encrypt_token(data['username'])
     if data.get('password'):
         provider.password_encrypted = encrypt_token(data['password'])
+    if data.get('client_context'):
+        provider.client_context_encrypted = encrypt_token(data['client_context'])
     provider.webhook_secret_encrypted = encrypt_token(secrets.token_urlsafe(32))
     provider.save()
     payload = CourierProviderSerializer(provider, context={'request': request}).data
@@ -91,6 +93,8 @@ def update_provider(request, pk):
         provider.username_encrypted = encrypt_token(data['username'])
     if data.get('password'):
         provider.password_encrypted = encrypt_token(data['password'])
+    if data.get('client_context'):
+        provider.client_context_encrypted = encrypt_token(data['client_context'])
     provider.save()
     return ApiResponse(message='Provider updated', data=CourierProviderSerializer(provider, context={'request': request}).data)
 
@@ -393,4 +397,42 @@ def pathao_webhook(request):
         return ApiResponse(message='Webhook received successfully.')
     except Exception as e:
         logger.error(f'Pathao webhook error: {e}', exc_info=True)
+        return ApiResponse(message='Failed to process webhook', errors=str(e), status_code=400)
+
+
+@api_view(['POST'])
+@authentication_classes([])  # same reasoning as steadfast_webhook/pathao_webhook
+                             # above — this endpoint's auth is Carrybee's own
+                             # header, not one of our JWTs
+@permission_classes([AllowAny])
+def carrybee_webhook(request):
+    logger.info(f'Carrybee webhook received: {request.data}')
+    provider = CourierProvider.objects.filter(code='CARRYBEE').first()
+    if not provider:
+        logger.warning('Carrybee webhook rejected: no CARRYBEE provider configured')
+        return ApiResponse(message='Invalid or missing signature', errors='Unauthorized', status_code=401)
+
+    # Unlike Pathao (which generates its own one-time verification secret on
+    # ITS dashboard for us to echo back, separate from the secret WE
+    # generate for ongoing events), Carrybee's docs describe a single secret
+    # WE configure on their "Webhook Integration" page — same shape as
+    # Steadfast's static Bearer token, just carried in this header instead.
+    # It's echoed back on every response (including this check) since
+    # Carrybee's docs require it echoed specifically for "the integration
+    # event", and no payload field distinguishes that one from a real event.
+    header_secret = request.META.get('HTTP_X_CB_WEBHOOK_INTEGRATION_HEADER', '')
+    expected = decrypt_token(provider.webhook_secret_encrypted)
+    if not header_secret or not expected or header_secret != expected:
+        logger.warning(f'Carrybee webhook rejected: secret mismatch (got {header_secret[:8] + "..." if header_secret else "(empty)"})')
+        return ApiResponse(message='Invalid or missing signature', errors='Unauthorized', status_code=401)
+
+    try:
+        _svc.handle_carrybee_webhook(request.data)
+        return ApiResponse(
+            message='Webhook received successfully.',
+            status_code=202,
+            headers={'X-CB-Webhook-Integration-Header': header_secret},
+        )
+    except Exception as e:
+        logger.error(f'Carrybee webhook error: {e}', exc_info=True)
         return ApiResponse(message='Failed to process webhook', errors=str(e), status_code=400)

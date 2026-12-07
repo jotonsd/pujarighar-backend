@@ -820,6 +820,13 @@ ORDER_STATUS = [
     ('PACKED',     'প্যাক হয়েছে'),
     ('ASSIGNED',   'ডেলিভারিম্যান নির্ধারিত'),
     ('PICKED',     'পিকআপ হয়েছে'),
+    # Courier-only waypoint — a rider has actually been handed the parcel
+    # for the last-mile drop (Pathao's order.assigned-for-delivery webhook
+    # event), a meaningfully different moment from the more generic
+    # ON_THE_WAY ("in transit"/at a sorting hub). Couriers with no such
+    # granular signal (Steadfast, self-delivery) skip straight past this to
+    # ON_THE_WAY exactly as before — see ALLOWED_TRANSITIONS.
+    ('RIDER_ASSIGNED', 'রাইডার নির্ধারিত হয়েছে'),
     ('ON_THE_WAY', 'পথে আছে'),
     ('DELIVERED',  'ডেলিভারি হয়েছে'),
     ('PARTIALLY_DELIVERED', 'আংশিক ডেলিভারি হয়েছে'),
@@ -861,8 +868,9 @@ ALLOWED_TRANSITIONS = {
     # internal delivery (one admin action, no separate "picked up" click)
     # and couriers with no such granularity (Steadfast) still go straight
     # from ASSIGNED to ON_THE_WAY exactly as before.
-    'ASSIGNED':   ['PICKED', 'ON_THE_WAY'],
-    'PICKED':     ['ON_THE_WAY'],
+    'ASSIGNED':   ['PICKED', 'RIDER_ASSIGNED', 'ON_THE_WAY'],
+    'PICKED':     ['RIDER_ASSIGNED', 'ON_THE_WAY'],
+    'RIDER_ASSIGNED': ['ON_THE_WAY'],
     # PARTIALLY_DELIVERED covers two real cases: the courier reports it
     # directly while still ON_THE_WAY, or (more common in practice) an order
     # already marked DELIVERED turns out on reconciliation to have had some
@@ -976,6 +984,8 @@ class SalesOrder(BaseModel):
             GinIndex(fields=['order_number'], name='order_number_trgm', opclasses=['gin_trgm_ops']),
             GinIndex(fields=['shipping_phone'], name='shipping_phone_trgm', opclasses=['gin_trgm_ops']),
             GinIndex(fields=['shipping_name_bn'], name='shipping_name_trgm', opclasses=['gin_trgm_ops']),
+            # Admin's Cmd/Ctrl+K quick-search also OR's in shipping_address_bn.
+            GinIndex(fields=['shipping_address_bn'], name='shipping_address_trgm', opclasses=['gin_trgm_ops']),
         ]
 
     def __str__(self):
@@ -2044,6 +2054,10 @@ class CourierProvider(models.Model):
     # provider's service class, which persists the new token back here).
     username_encrypted       = models.TextField(blank=True, default='')
     password_encrypted       = models.TextField(blank=True, default='')
+    # Carrybee's third static credential (alongside api_key/secret_key
+    # doubling as its Client-ID/Client-Secret headers) — sent as
+    # Client-Context on every request. Unused by every other provider.
+    client_context_encrypted = models.TextField(blank=True, default='')
     store_id                 = models.CharField(max_length=50, blank=True, default='')
     access_token_encrypted   = models.TextField(blank=True, default='')
     refresh_token_encrypted  = models.TextField(blank=True, default='')

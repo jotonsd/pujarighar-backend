@@ -21,6 +21,7 @@ class CourierProviderSerializer(serializers.Serializer):
     has_webhook_secret = serializers.SerializerMethodField()
     has_username = serializers.SerializerMethodField()
     has_password = serializers.SerializerMethodField()
+    has_client_context = serializers.SerializerMethodField()
     logo = serializers.SerializerMethodField()
 
     def get_logo(self, obj):
@@ -43,6 +44,9 @@ class CourierProviderSerializer(serializers.Serializer):
 
     def get_has_password(self, obj):
         return bool(obj.password_encrypted)
+
+    def get_has_client_context(self, obj):
+        return bool(obj.client_context_encrypted)
 
 
 class CourierTrackingEventSerializer(serializers.ModelSerializer):
