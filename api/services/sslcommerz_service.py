@@ -14,6 +14,7 @@ from api.services.promo_service import redeem_promo_code
 from api.services.notification_recipients import get_notified_users
 from api.services.notification_ws import broadcast_notification, broadcast_notifications
 from api.services.push_service import send_push_to_user
+from api.services.system_users import get_system_user
 from api.services.telegram_service import send_telegram_message
 from api.utils.journal_number import next_entry_number
 from api.utils.order_number import generate_order_number
@@ -202,23 +203,17 @@ class SSLCommerzService:
         # initiate_payment's docstring) — nothing to deduct here, unlike
         # the brand-new-order path in _confirm_pending_checkout.
         update_fields = ['payment_status', 'payment_method', 'updated_at']
-        admin = User.objects.filter(role__code='ADMIN').first()
-        if order.status == 'PENDING' and admin:
+        admin = get_system_user()
+        if order.status == 'PENDING':
             order.status = 'CONFIRMED'
             update_fields.append('status')
         order.save(update_fields=update_fields)
 
-        if admin:
-            if order.status == 'CONFIRMED':
-                OrderStatusLog.objects.create(
-                    order=order, from_status='PENDING', to_status='CONFIRMED', changed_by=admin,
-                )
-            self._create_payment_journal(order, admin)
-        else:
-            logger.error(
-                f'Payment confirmed for order {order.order_number} but no ADMIN-role user exists — '
-                f'no PAYMENT journal was posted for this order. Needs manual reconciliation.'
+        if order.status == 'CONFIRMED':
+            OrderStatusLog.objects.create(
+                order=order, from_status='PENDING', to_status='CONFIRMED', changed_by=admin,
             )
+        self._create_payment_journal(order, admin)
 
         mail_service.send_order_confirmed(order)
         self._notify_admins_paid(order)
@@ -259,7 +254,7 @@ class SSLCommerzService:
 
     @transaction.atomic
     def _create_order_from_pending(self, pending: PendingCheckout, val_id: str, post_data: dict) -> SalesOrder:
-        admin = User.objects.filter(role__code='ADMIN').first()
+        admin = get_system_user()
         order_user = pending.user
 
         order = SalesOrder.objects.create(
@@ -424,7 +419,7 @@ class SSLCommerzService:
         CheckoutService._deduct_stock / GuestCheckoutService._deduct_stock
         exactly, just triggered at payment confirmation instead of
         checkout time for an online order that's only just been created."""
-        user = order.customer or User.objects.filter(role__code='ADMIN').first()
+        user = order.customer or get_system_user()
         for item in order.items.select_related('product', 'variant'):
             product = item.product
             if product.is_package:
