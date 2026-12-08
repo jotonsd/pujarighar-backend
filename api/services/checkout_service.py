@@ -71,17 +71,74 @@ def _chargeable_weight(items) -> Decimal:
 logger = logging.getLogger(__name__)
 
 
+def notify_admins_manual_payment(order: SalesOrder) -> None:
+    """Separate from CheckoutService._notify_admins'/GuestCheckoutService's
+    generic "New Order" notification (every order gets that one) — this
+    specifically flags a MANUAL_QR order's receipt as awaiting review, so
+    it doesn't get lost in the ordinary new-order stream. Called from
+    cart_views.checkout and guest_views.guest_checkout right after the
+    ManualPaymentProof is created."""
+    admins  = get_notified_users()
+    amount  = f'৳{math.ceil(order.grand_total):,}'
+    name_bn = order.shipping_name_bn or order.shipping_name_en or '—'
+    name_en = order.shipping_name_en or order.shipping_name_bn or '—'
+    notifications = [
+        Notification(
+            user=admin,
+            title_bn=f'পেমেন্ট যাচাই প্রয়োজন — {order.order_number}',
+            title_en=f'Payment Verification Needed — {order.order_number}',
+            body_bn=f'{name_bn} থেকে **{amount}** টাকার QR পেমেন্ট রিসিট যাচাই বাকি।',
+            body_en=f'{name_en} uploaded a QR payment receipt of **{amount}** — needs review.',
+            reference_type='MANUAL_PAYMENT_PENDING',
+            reference_id=order.id,
+        )
+        for admin in admins
+    ]
+    Notification.objects.bulk_create(notifications)
+    broadcast_notifications(notifications)
+
+
+def notify_customer_manual_payment_pending(order: SalesOrder) -> None:
+    """In-app + push notification to the customer that their MANUAL_QR
+    receipt is submitted and awaiting admin review — separate from
+    PAYMENT_CONFIRMED (which only fires once admin actually verifies it),
+    so the customer isn't left wondering whether their upload went
+    through. No-ops for a guest order (no account to notify)."""
+    if order.is_guest or not order.customer_id:
+        return
+    amount = f'৳{math.ceil(order.grand_total):,}'
+    notification = Notification.objects.create(
+        user=order.customer,
+        title_bn=f'পেমেন্ট যাচাই হচ্ছে — {order.order_number}',
+        title_en=f'Payment Under Review — {order.order_number}',
+        body_bn=f'আপনার অর্ডার #{order.order_number}-এর **{amount}** টাকার QR পেমেন্ট রিসিট পাওয়া গেছে। অ্যাডমিন যাচাই করার পর অর্ডার নিশ্চিত হবে।',
+        body_en=f'We received your **{amount}** QR payment receipt for order #{order.order_number}. Your order will be confirmed once admin reviews it.',
+        reference_type='MANUAL_PAYMENT_PENDING',
+        reference_id=order.id,
+    )
+    broadcast_notification(notification)
+    send_push_to_user(
+        order.customer,
+        title_bn=notification.title_bn, title_en=notification.title_en,
+        body_bn=notification.body_bn, body_en=notification.body_en,
+        data={'reference_type': 'MANUAL_PAYMENT_PENDING', 'reference_id': str(order.id)},
+    )
+
+
 class CheckoutService:
 
     @transaction.atomic
     def checkout(self, user, payment_method: str = 'COD', shipping_address_id: str | None = None,
                  delivery_zone: str | None = None, source: str = 'WEBSITE', notes_bn: str = '',
-                 promo_code: str = '') -> SalesOrder:
-        """COD only — an online gateway method never reaches this method
-        (see cart_views.checkout, which routes those to
-        initiate_online_checkout instead). COD is paid on delivery, so
-        there's nothing to defer: the order, its stock deduction and its
-        cart-clear all happen immediately, exactly as before."""
+                 promo_code: str = '', payment_status: str = 'UNPAID') -> SalesOrder:
+        """COD and MANUAL_QR only — an online gateway method never reaches
+        this method (see cart_views.checkout, which routes those to
+        initiate_online_checkout instead). Both COD and MANUAL_QR are "paid"
+        (on delivery, or already sent outside the site) by the time the
+        order exists, so there's nothing to defer: the order, its stock
+        deduction and its cart-clear all happen immediately. MANUAL_QR
+        passes payment_status='PENDING_VERIFICATION' (see cart_views.checkout)
+        so an admin reviews the uploaded receipt before it counts as PAID."""
         cart  = Cart.objects.select_for_update().get(user=user)
         items = list(cart.items.select_related('product').select_for_update())
 
@@ -99,7 +156,7 @@ class CheckoutService:
             order_number        = generate_order_number(),
             customer            = user,
             payment_method      = payment_method,
-            payment_status      = 'UNPAID',
+            payment_status      = payment_status,
             status              = 'PENDING',
             notes_bn            = notes_bn,
             source              = source,

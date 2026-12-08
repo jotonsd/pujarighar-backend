@@ -4,10 +4,10 @@ from rest_framework.decorators import api_view, permission_classes
 from rest_framework.exceptions import ValidationError as DRFValidationError
 from rest_framework.permissions import IsAuthenticated
 
-from api.models import CartItem, PaymentMethod
+from api.models import CartItem, PaymentMethod, ManualPaymentProof
 from api.serializers.cart_serializers import CartSerializer, AddToCartSerializer, UpdateCartItemSerializer
 from api.services.cart_service import CartService
-from api.services.checkout_service import CheckoutService
+from api.services.checkout_service import CheckoutService, notify_admins_manual_payment, notify_customer_manual_payment_pending
 from api.services.sslcommerz_service import SSLCommerzService
 from api.services import mail_service
 from django.conf import settings as django_settings
@@ -109,8 +109,14 @@ def checkout(request):
             errors="This payment method is currently disabled",
             status_code=422,
         )
+    if payment_method == 'MANUAL_QR' and not request.FILES.get('receipt_image'):
+        return ApiResponse(
+            message="Receipt required",
+            errors={'message_bn': 'পেমেন্ট রিসিট আপলোড করুন', 'message_en': 'Please upload your payment receipt'},
+            status_code=422,
+        )
     try:
-        if payment_method == 'COD':
+        if payment_method in ('COD', 'MANUAL_QR'):
             order = _checkout_svc.checkout(
                 request.user,
                 payment_method=payment_method,
@@ -119,7 +125,18 @@ def checkout(request):
                 source=source,
                 notes_bn=notes_bn,
                 promo_code=promo_code,
+                payment_status='PENDING_VERIFICATION' if payment_method == 'MANUAL_QR' else 'UNPAID',
             )
+            if payment_method == 'MANUAL_QR':
+                ManualPaymentProof.objects.create(
+                    order=order,
+                    receipt_image=request.FILES['receipt_image'],
+                    sender_number=(request.data.get('sender_number') or '').strip(),
+                )
+                notify_admins_manual_payment(order)
+                mail_service.send_manual_payment_pending(order)
+                notify_customer_manual_payment_pending(order)
+                mail_service.send_manual_payment_pending_customer(order)
             mail_service.send_order_created(order)
             return ApiResponse(
                 message="Order placed successfully",

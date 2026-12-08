@@ -68,7 +68,8 @@ class GuestCheckoutService:
     @transaction.atomic
     def checkout(self, validated_data: dict, customer: User | None = None,
                  discount_type: str = 'NONE', discount_value: Decimal = Decimal('0'),
-                 is_pos: bool = False, is_mobile_app: bool = False) -> SalesOrder:
+                 is_pos: bool = False, is_mobile_app: bool = False,
+                 payment_status: str = 'UNPAID') -> SalesOrder:
         items          = validated_data['items']
         shipping       = validated_data
         payment_method = validated_data.get('payment_method', 'COD')
@@ -149,7 +150,7 @@ class GuestCheckoutService:
             is_guest            = customer is None,
             guest_email         = shipping.get('email', ''),
             payment_method      = payment_method,
-            payment_status      = 'UNPAID',
+            payment_status      = payment_status,
             status              = 'PENDING',
             shipping_name_bn    = shipping['name_bn'],
             shipping_name_en    = shipping.get('name_en', ''),
@@ -193,7 +194,7 @@ class GuestCheckoutService:
             # payment_method) commits stock now; a public ONLINE guest
             # checkout defers to SSLCommerzService.confirm_payment so an
             # abandoned/failed payment never holds real inventory hostage.
-            if payment_method == 'COD' or is_pos:
+            if payment_method in ('COD', 'MANUAL_QR') or is_pos:
                 self._deduct_stock(item['product'], item['quantity'], order.id, variant=variant)
 
         system_user = self._get_system_user()

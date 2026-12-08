@@ -74,7 +74,7 @@ class OrderService:
             SalesOrder.objects
             .select_related(
                 'customer', 'delivery', 'delivery__delivery_person', 'delivery__delivery_person__profile',
-                'courier_consignment', 'courier_consignment__provider',
+                'courier_consignment', 'courier_consignment__provider', 'manual_payment_proof',
             )
             .prefetch_related(
                 'items__product__images__visual_value',
@@ -96,6 +96,8 @@ class OrderService:
             qs = qs.filter(status=params['status'])
         if params.get('payment_status'):
             qs = qs.filter(payment_status=params['payment_status'])
+        if params.get('payment_method'):
+            qs = qs.filter(payment_method=params['payment_method'])
         if params.get('order_number'):
             qs = qs.filter(order_number__icontains=params['order_number'])
         if params.get('phone'):
@@ -278,7 +280,7 @@ class OrderService:
         )
 
     def get_order(self, pk: str) -> SalesOrder:
-        return SalesOrder.objects.prefetch_related(
+        return SalesOrder.objects.select_related('manual_payment_proof').prefetch_related(
             'items__product__images__visual_value', 'items__product__visual_attribute_type',
             'items__variant__attribute_values__attribute_value', 'status_logs', 'delivery',
         ).get(pk=pk)
@@ -412,6 +414,51 @@ class OrderService:
         if not JournalEntry.objects.filter(reference_type='PAYMENT', reference_id=order.id).exists():
             self._create_payment_journal(order, user)
         logger.info(f'COD payment marked for order {order.order_number} by {user.email}')
+        return order
+
+    @transaction.atomic
+    def verify_manual_payment(self, order: SalesOrder, user: User) -> SalesOrder:
+        if order.payment_method != 'MANUAL_QR' or order.payment_status != 'PENDING_VERIFICATION':
+            raise ValidationError({
+                'message_bn': 'শুধুমাত্র যাচাই-বাকি Bangla QR অর্ডারের জন্য প্রযোজ্য',
+                'message_en': 'Only applicable for a manual QR order pending verification',
+            })
+        proof = order.manual_payment_proof
+        proof.status = 'VERIFIED'
+        proof.reviewed_by = user
+        proof.reviewed_at = timezone.now()
+        proof.save(update_fields=['status', 'reviewed_by', 'reviewed_at'])
+
+        order.payment_status = 'PAID'
+        order.save(update_fields=['payment_status'])
+        if not JournalEntry.objects.filter(reference_type='PAYMENT', reference_id=order.id).exists():
+            self._create_payment_journal(order, user)
+        if order.status == 'PENDING':
+            order = self._transition(order, 'CONFIRMED', user)
+        logger.info(f'Manual QR payment verified for order {order.order_number} by {user.email}')
+        return order
+
+    @transaction.atomic
+    def reject_manual_payment(self, order: SalesOrder, user: User, note: str = '') -> SalesOrder:
+        if order.payment_method != 'MANUAL_QR' or order.payment_status != 'PENDING_VERIFICATION':
+            raise ValidationError({
+                'message_bn': 'শুধুমাত্র যাচাই-বাকি Bangla QR অর্ডারের জন্য প্রযোজ্য',
+                'message_en': 'Only applicable for a manual QR order pending verification',
+            })
+        proof = order.manual_payment_proof
+        proof.status = 'REJECTED'
+        proof.admin_note = note
+        proof.reviewed_by = user
+        proof.reviewed_at = timezone.now()
+        proof.save(update_fields=['status', 'admin_note', 'reviewed_by', 'reviewed_at'])
+
+        # Revert to UNPAID rather than inventing a fourth payment_status —
+        # every other UNPAID-based check in the app (editable qty, discount
+        # eligibility, etc.) keeps working unchanged, and the customer can
+        # still be reached via send_payment_link below.
+        order.payment_status = 'UNPAID'
+        order.save(update_fields=['payment_status'])
+        logger.info(f'Manual QR payment rejected for order {order.order_number} by {user.email}')
         return order
 
     @transaction.atomic

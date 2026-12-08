@@ -84,6 +84,7 @@ def _nav_registry() -> list:
             item('/admin/expenses',                  'plus-circle', 'খরচ যোগ করুন',   'Add Expense', 'expenses'),
             item('/admin/settings/delivery-charges', 'truck', 'ডেলিভারি চার্জ', 'Delivery Charges', 'delivery_charges'),
             item('/admin/settings/cashback',         'gift',  'ক্যাশব্যাক',      'Cashback', 'cashback'),
+            item('/admin/finance/manual-qr-transactions', 'qr-code', 'Bangla QR ট্রানজেকশন', 'Bangla QR Transactions', 'manual_qr_transactions'),
         ]),
         group('file-bar-chart', 'রিপোর্ট', 'Reports', [
             item('/admin/reports/net-profit',           'scale',         'নিট লাভ রিপোর্ট',           'Net Profit Report', 'reports_net_profit'),

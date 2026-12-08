@@ -166,13 +166,14 @@ class SalesOrderSerializer(serializers.ModelSerializer):
     exchanges           = serializers.SerializerMethodField()
     exchanged_from       = serializers.SerializerMethodField()
     net_profit          = serializers.SerializerMethodField()
+    manual_payment_proof = serializers.SerializerMethodField()
 
     class Meta:
         model  = SalesOrder
         fields = [
             'id', 'order_number', 'customer', 'customer_email', 'is_guest', 'status', 'status_label', 'status_label_en',
             'source',
-            'payment_method', 'payment_status',
+            'payment_method', 'payment_status', 'manual_payment_proof',
             'shipping_name_bn', 'shipping_name_en', 'shipping_phone',
             'shipping_address_bn', 'shipping_address_en',
             'shipping_district', 'shipping_thana', 'shipping_post_code',
@@ -183,6 +184,22 @@ class SalesOrderSerializer(serializers.ModelSerializer):
             'created_at', 'updated_at',
         ]
         read_only_fields = ['id', 'order_number', 'created_at', 'updated_at']
+
+    def get_manual_payment_proof(self, obj):
+        proof = getattr(obj, 'manual_payment_proof', None)
+        if not proof:
+            return None
+        request = self.context.get('request')
+        url = proof.receipt_image.url if proof.receipt_image else None
+        if url and request:
+            url = request.build_absolute_uri(url)
+        return {
+            'receipt_image': url,
+            'sender_number': proof.sender_number,
+            'status': proof.status,
+            'admin_note': proof.admin_note,
+            'reviewed_at': proof.reviewed_at,
+        }
 
     def get_net_profit(self, obj):
         # Admin-only figure — this is this one order's own margin: what's

@@ -841,6 +841,10 @@ PAYMENT_METHOD_CHOICES = [
     ('BKASH',      'বিকাশ'),
     ('NAGAD',      'নগদ'),
     ('STRIPE',     'স্ট্রাইপ (কার্ড)'),
+    # Customer pays via a static admin-uploaded personal QR (bKash/Nagad/
+    # bank) outside the site and uploads a receipt — see ManualPaymentProof.
+    # Order lands on payment_status=PENDING_VERIFICATION until admin review.
+    ('MANUAL_QR',  'Bangla QR পেমেন্ট'),
     # Legacy value from before payment_method tracked the specific gateway
     # — kept only so existing historical orders still deserialize/display
     # correctly. Never written by new checkouts.
@@ -850,6 +854,9 @@ PAYMENT_METHOD_CHOICES = [
 PAYMENT_STATUS_CHOICES = [
     ('UNPAID', 'অপরিশোধিত'),
     ('PAID',   'পরিশোধিত'),
+    # Manual QR order created, receipt uploaded, awaiting admin review —
+    # see ManualPaymentProof. Reverts to UNPAID if admin rejects the receipt.
+    ('PENDING_VERIFICATION', 'যাচাই বাকি'),
 ]
 
 ORDER_SOURCE_CHOICES = [
@@ -910,7 +917,7 @@ class SalesOrder(BaseModel):
     shipping_thana      = models.CharField(max_length=100)
     shipping_post_code  = models.CharField(max_length=10)
     payment_method      = models.CharField(max_length=10, choices=PAYMENT_METHOD_CHOICES, default='COD')
-    payment_status      = models.CharField(max_length=10, choices=PAYMENT_STATUS_CHOICES, default='UNPAID')
+    payment_status      = models.CharField(max_length=25, choices=PAYMENT_STATUS_CHOICES, default='UNPAID')
     subtotal            = models.DecimalField(max_digits=12, decimal_places=2)
     discount_amount     = models.DecimalField(max_digits=12, decimal_places=2, default=0)
     # Portion of discount_amount that's a manually-applied staff/POS discount
@@ -1092,6 +1099,34 @@ class PaymentTransaction(models.Model):
 
     def __str__(self):
         return f'{self.tran_id} — {self.status}'
+
+
+class ManualPaymentProof(models.Model):
+    """Receipt proof for a MANUAL_QR order — uploaded at checkout, reviewed
+    by an admin via order_views.verify_manual_payment/reject_manual_payment.
+    Unlike PaymentTransaction (a live gateway session), this never confirms
+    itself; a human always makes the call."""
+    STATUS_CHOICES = [
+        ('PENDING',  'পর্যালোচনাধীন'),
+        ('VERIFIED', 'যাচাইকৃত'),
+        ('REJECTED', 'প্রত্যাখ্যাত'),
+    ]
+
+    id             = models.UUIDField(primary_key=True, default=uuid4, editable=False)
+    order          = models.OneToOneField(SalesOrder, on_delete=models.CASCADE, related_name='manual_payment_proof')
+    receipt_image  = models.ImageField(upload_to='manual_payment_receipts/')
+    # The bKash/Nagad/bank number the customer paid FROM — optional, but
+    # the single most useful cross-check field for an admin reviewing a
+    # receipt screenshot against their own transaction history.
+    sender_number  = models.CharField(max_length=20, blank=True)
+    status         = models.CharField(max_length=10, choices=STATUS_CHOICES, default='PENDING')
+    admin_note     = models.TextField(blank=True)
+    reviewed_by    = models.ForeignKey(User, null=True, blank=True, on_delete=models.SET_NULL, related_name='+')
+    reviewed_at    = models.DateTimeField(null=True, blank=True)
+    created_at     = models.DateTimeField(auto_now_add=True)
+
+    def __str__(self):
+        return f'{self.order.order_number} — {self.status}'
 
 
 class PendingCheckout(models.Model):

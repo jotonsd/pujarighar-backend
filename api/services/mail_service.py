@@ -381,6 +381,122 @@ def send_order_confirmed(order):
     send_sms(order.shipping_phone, sms_text, order=order)
 
 
+def send_payment_link(order, gateway_url: str):
+    """Admin-triggered only (order_views.send_payment_link) — never fired
+    automatically. Sends the given SSLCommerz session URL via SMS (every
+    order has a phone) and, if an email is on file, via mail too."""
+    is_bn = _customer_lang(order) == 'bn'
+    short_url = get_short_url(gateway_url)
+    name = (order.shipping_name_bn if is_bn else order.shipping_name_en) \
+        or order.shipping_name_bn or order.shipping_name_en or ''
+
+    if order.shipping_phone:
+        if is_bn:
+            lines = [
+                f"প্রিয় {name}," if name else "",
+                f"অর্ডার #{order.order_number} পরিশোধ করতে:",
+                short_url,
+                "পূজারিঘর",
+            ]
+        else:
+            lines = [
+                f"Dear {name}," if name else "",
+                f"Pay for order #{order.order_number}:",
+                short_url,
+                "PujariGhar",
+            ]
+        sms_text = "\n".join(l for l in lines if l)
+        segment_size = 67 if is_bn else 153
+        if len(sms_text) > segment_size * 2:
+            sms_text = "\n".join([lines[1], short_url])
+        send_sms(order.shipping_phone, sms_text, order=order)
+
+    customer_email = _customer_email(order)
+    if customer_email:
+        if is_bn:
+            title = f"অর্ডার #{order.order_number} পেমেন্ট লিংক"
+            body_text = f"""
+            <p>আপনার অর্ডার #{order.order_number} পরিশোধ করতে নিচের বাটনে ক্লিক করুন।</p>
+            <p style='text-align:center;margin:24px 0'>
+              <a href='{gateway_url}' style='display:inline-block;padding:12px 28px;background:#f59e0b;color:#fff;text-decoration:none;border-radius:8px;font-weight:bold'>
+                এখনই পরিশোধ করুন
+              </a>
+            </p>
+            """
+        else:
+            title = f"Payment link for order #{order.order_number}"
+            body_text = f"""
+            <p>Click below to complete payment for order #{order.order_number}.</p>
+            <p style='text-align:center;margin:24px 0'>
+              <a href='{gateway_url}' style='display:inline-block;padding:12px 28px;background:#f59e0b;color:#fff;text-decoration:none;border-radius:8px;font-weight:bold'>
+                Pay Now
+              </a>
+            </p>
+            """
+        body = _base_html(title, body_text)
+        _send_async(f"[PujariGhar] Payment link — Order #{order.order_number}", body, [customer_email])
+
+
+def send_manual_payment_pending(order):
+    """Admin-only, fired once when a MANUAL_QR order is placed — distinct
+    from send_order_created's generic "New Order" admin mail (every order
+    gets that one) so admin's inbox makes clear this one specifically needs
+    a receipt reviewed, not just acknowledged."""
+    admins = _admin_emails()
+    if not admins:
+        return
+    receipt_url = ''
+    proof = getattr(order, 'manual_payment_proof', None)
+    if proof and proof.receipt_image:
+        try:
+            receipt_url = f'{settings.BACKEND_URL}{proof.receipt_image.url}'
+        except Exception:
+            receipt_url = ''
+    body = _base_html(
+        f"Payment Verification Needed — Order #{order.order_number}",
+        f"""
+        <p>A customer paid via Manual QR and uploaded a receipt for review.</p>
+        <p><strong>Order #:</strong> {order.order_number}<br>
+        <strong>Customer:</strong> {_customer_display(order)}<br>
+        <strong>Amount:</strong> ৳{order.grand_total}</p>
+        {f"<p><a href='{receipt_url}'>View receipt</a></p>" if receipt_url else ''}
+        {_order_summary_html(order, False)}
+        """
+    )
+    _send_async(f"[PujariGhar] Payment verification needed — Order #{order.order_number}", body, admins)
+
+
+def send_manual_payment_pending_customer(order):
+    """Customer-facing mail for a MANUAL_QR order — distinct from
+    send_order_created's generic "Order Confirmed" mail (which every order
+    gets regardless of payment method): tells the customer explicitly that
+    their QR receipt is pending admin review rather than implying the
+    order itself is already confirmed."""
+    customer_email = _customer_email(order)
+    if not customer_email:
+        return
+    is_bn = _customer_lang(order) == 'bn'
+    if is_bn:
+        title = f"পেমেন্ট যাচাই হচ্ছে — Order #{order.order_number}"
+        intro = "আপনার QR পেমেন্ট রিসিট পাওয়া গেছে। অ্যাডমিন যাচাই করার পর আপনার অর্ডার নিশ্চিত করা হবে।"
+        outro = "যাচাই সম্পন্ন হলে আপনাকে জানানো হবে। ধন্যবাদ!"
+    else:
+        title = f"Payment Under Review — Order #{order.order_number}"
+        intro = "We've received your QR payment receipt. Your order will be confirmed once admin reviews it."
+        outro = "You'll be notified once it's verified. Thank you!"
+    body = _base_html(
+        title,
+        f"""
+        <p>{intro}</p>
+        <p><strong>Order #:</strong> {order.order_number}<br>
+        <strong>Amount:</strong> ৳{order.grand_total}</p>
+        {_order_summary_html(order, is_bn)}
+        <p style='color:#6b7280;font-size:12px;margin-top:16px'>{outro}</p>
+        """
+    )
+    _send_async(f"[PujariGhar] Payment under review — Order #{order.order_number}", body, [customer_email])
+
+
 def send_order_cancelled(order):
     customer_email = _customer_email(order)
     admins = _admin_emails()
