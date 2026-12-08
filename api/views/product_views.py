@@ -483,6 +483,7 @@ def add_product_image(request, pk):
     # in the same order). Missing/short lists, or a blank entry, just leave
     # that image untagged (visual_value=None).
     visual_value_ids = request.data.getlist('visual_value_ids') if hasattr(request.data, 'getlist') else []
+    current_count = product.images.count()
     created = []
     for i, file in enumerate(files):
         value_id = visual_value_ids[i] if i < len(visual_value_ids) else ''
