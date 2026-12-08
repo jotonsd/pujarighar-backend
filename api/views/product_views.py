@@ -449,8 +449,6 @@ def mark_qr_printed(request):
     return ApiResponse(message="QR print counts updated", data={'updated': updated})
 
 
-MAX_IMAGES = 10
-
 def _maybe_set_visual_attribute_type(product, images):
     """First time any photo on this product is tagged with a value, that
     value's attribute type becomes the product's visual_attribute_type
@@ -480,16 +478,6 @@ def add_product_image(request, pk):
     if not files:
         return ApiResponse(message="No image provided", errors="images is required", status_code=422)
 
-    current_count = product.images.count()
-    slots = MAX_IMAGES - current_count
-    if slots <= 0:
-        return ApiResponse(
-            message=f"Maximum {MAX_IMAGES} images allowed",
-            errors={'message_bn': f'সর্বোচ্চ {MAX_IMAGES}টি ছবি দেওয়া যাবে', 'message_en': f'Maximum {MAX_IMAGES} images allowed'},
-            status_code=400,
-        )
-
-    files = files[:slots]
     # Index-aligned with `images` — one visual_value id per uploaded file
     # (the multipart form repeats the `visual_value_ids` key once per file,
     # in the same order). Missing/short lists, or a blank entry, just leave
