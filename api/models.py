@@ -582,7 +582,14 @@ class ProductVariant(BaseModel):
     qr_printed_count = models.PositiveIntegerField(default=0)
 
     class Meta:
-        ordering = ['created_at']
+        # `id` is a tiebreaker, not the real sort key — variants created in
+        # the same batch (bulk admin save, migration) can share the exact
+        # same `created_at`, and Postgres doesn't guarantee a stable order
+        # for ties. Without it, the storefront's per-variant explosion
+        # (ProductService._explode_variants) could assign a different
+        # variant to "the first card" on every single request, making the
+        # customer land on a different color/size than the one they tapped.
+        ordering = ['created_at', 'id']
 
     def label(self, is_bn: bool) -> str:
         """Composes a display string from this variant's attribute values,
