@@ -87,13 +87,27 @@ INSTALLED_APPS = [
 
 ASGI_APPLICATION = 'core.asgi.application'
 
-# In-memory is fine for this single-process local-dev setup — swap for
-# channels_redis if this ever runs multi-process/multi-server.
-CHANNEL_LAYERS = {
-    'default': {
-        'BACKEND': 'channels.layers.InMemoryChannelLayer',
-    },
-}
+# In-memory is fine for a single-process local-dev server, but — same
+# multi-worker gotcha as the CACHES block below — silently broken in
+# production: two websocket connections (e.g. the desktop/phone POS pairing
+# in api/consumers.py's PosPairConsumer) landing on different Gunicorn
+# workers never see each other's group_send, since each worker gets its own
+# disconnected in-memory layer. Reuses the same REDIS_URL as CACHES so every
+# worker shares one layer; falls back to in-memory when it's unset (local
+# dev, or a host with no Redis).
+if config('REDIS_URL', default=''):
+    CHANNEL_LAYERS = {
+        'default': {
+            'BACKEND': 'channels_redis.core.RedisChannelLayer',
+            'CONFIG': {'hosts': [config('REDIS_URL', default='')]},
+        },
+    }
+else:
+    CHANNEL_LAYERS = {
+        'default': {
+            'BACKEND': 'channels.layers.InMemoryChannelLayer',
+        },
+    }
 
 MIDDLEWARE = [
     'django.middleware.security.SecurityMiddleware',
