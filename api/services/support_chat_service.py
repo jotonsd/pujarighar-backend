@@ -164,6 +164,43 @@ def _strip_stopwords(text: str) -> str:
     return ' '.join(kept)
 
 
+# Customers describe the same product with completely different words than
+# the catalog uses — e.g. every "clothing" product here is actually named
+# with "পোশাক" (poshak) — "Laddu Gopal Winter Wear", "... Dress | Size 5" —
+# but a customer just as commonly says "জামা" (jama) or "কাপড়" (kapor),
+# neither of which appears anywhere in those names/descriptions. Plain
+# word-matching (and even the fuzzy difflib fallback, which only catches
+# spelling variants of the SAME word, not a different word entirely) finds
+# nothing for those customers. Each group below is a cluster of
+# interchangeable real-world terms for the same concept — grounded in this
+# catalog's actual category/product vocabulary, not a generic thesaurus —
+# so matching any one word in a group pulls in every other word in it too.
+_SYNONYM_GROUPS: list[set[str]] = [
+    {'পোশাক', 'জামা', 'কাপড়', 'বস্ত্র', 'dress', 'cloth', 'clothes', 'clothing', 'outfit', 'jama', 'kapor', 'poshak', 'bostro'},
+    {'মূর্তি', 'বিগ্রহ', 'প্রতিমা', 'idol', 'idols', 'murti', 'bigroho', 'protima', 'figurine', 'statue'},
+    {'ধূপ', 'ধূপকাঠি', 'আগরবাতি', 'dhoop', 'dhup', 'agarbatti', 'agarbati', 'incense'},
+    {'প্রদীপ', 'প্রদীপ', 'দিয়া', 'diya', 'prodip', 'pradip', 'lamp', 'lamps'},
+    {'মুকুট', 'mukut', 'crown'},
+    {'মালা', 'mala', 'garland', 'garlands'},
+    {'শঙ্খ', 'shankha', 'shangkho', 'conch'},
+    {'ঘট', 'কলসি', 'ghot', 'kolshi', 'kalash', 'kolosh', 'pot'},
+    {'থালা', 'থালি', 'thala', 'thali', 'plate'},
+    {'সিঁদুর', 'sindoor', 'sindur', 'vermilion', 'kumkum', 'কুমকুম'},
+]
+_SYNONYM_LOOKUP: dict[str, set[str]] = {
+    word: group for group in _SYNONYM_GROUPS for word in group
+}
+
+
+def _expand_synonyms(words: set[str]) -> set[str]:
+    expanded = set(words)
+    for w in words:
+        group = _SYNONYM_LOOKUP.get(w)
+        if group:
+            expanded |= group
+    return expanded
+
+
 def _within_price(p, min_price, max_price) -> bool:
     """Filters on the same effective_price _search_products already shows
     the customer, so a "show me the price-filtered ones" result can never
@@ -219,8 +256,30 @@ def _find_products(query: str, limit: int = 8, min_price=None, max_price=None) -
         return []
     query = stripped_query
     transliterated = avro.parse(query)
+
+    # A customer who types (or clicks) the FULL exact product name shouldn't
+    # go through word-by-word/IDF scoring at all — that scoring is built for
+    # partial, approximate queries and can occasionally rank a different
+    # product above the one literally named, if that other product repeats
+    # more of the individual words elsewhere (e.g. in its description). Only
+    # short-circuits when the name is unique catalog-wide — some products
+    # legitimately share an identical name_bn/name_en across different
+    # variants/batches, and arbitrarily picking one of those would be worse
+    # than falling through to the normal ranking.
+    for candidate_text in {query, transliterated}:
+        exact = list(
+            Product.objects.filter(is_active=True)
+            .filter(Q(name_bn__iexact=candidate_text) | Q(name_en__iexact=candidate_text))
+            .select_related('category').prefetch_related(
+                'images', 'variants__attribute_values__attribute_value__attribute_type',
+            )
+        )
+        if len(exact) == 1 and _within_price(exact[0], min_price, max_price):
+            return exact
+
     search_text = f'{query} {transliterated}' if transliterated != query else query
-    all_words = [w for w in _word_set(search_text) if len(w) > 1 or w.isdigit()] or [search_text.strip()]
+    raw_words = {w for w in _word_set(search_text) if len(w) > 1 or w.isdigit()} or {search_text.strip()}
+    all_words = sorted(_expand_synonyms(raw_words))
     name_words = [w for w in all_words if not w.isdigit()] or all_words
 
     word_filter = Q()
@@ -358,16 +417,36 @@ def _find_products(query: str, limit: int = 8, min_price=None, max_price=None) -
     # coincidence while still being generic catalog-wide, which can flip
     # the ranking the wrong way.
     total_active = Product.objects.filter(is_active=True).count()
-    lw_words = list({w.lower() for w in all_words})
-    word_freq = {
-        w: Product.objects.filter(is_active=True).filter(
-            Q(name_bn__icontains=w) | Q(name_en__icontains=w)
-            | Q(description_bn__icontains=w) | Q(description_en__icontains=w)
-            | Q(variants__attribute_values__attribute_value__value_en__iexact=w)
-            | Q(variants__attribute_values__attribute_value__value_bn__iexact=w)
-            | Q(category__name_bn__icontains=w) | Q(category__name_en__icontains=w)
-        ).distinct().count()
-        for w in lw_words
+    # Scored by CONCEPT, not by every individual expanded spelling — grouping
+    # each original query word with its synonym cluster (see _expand_synonyms
+    # above the filtering stage). Scoring each synonym spelling as its own
+    # independently-weighted word double-counts one concept as several
+    # "words", and since a rare literal spelling (e.g. the English "mala" in
+    # one product's name, vs. the common Bengali "মালা" elsewhere) gets a
+    # disproportionate IDF boost, that one coincidental rare-spelling hit
+    # could outweigh a product that's a far better match on every OTHER word
+    # in the query (observed: "গাঁদা ফুলের মালা" (marigold garland) losing to
+    # "তুলসী মালা" (tulsi mala) purely because "mala" alone is rarer
+    # catalog-wide than "মালা"). One frequency count and one score
+    # contribution per concept avoids that.
+    raw_lw_words = {w.lower() for w in raw_words}
+    scoring_groups = list({frozenset(_SYNONYM_LOOKUP.get(w, {w})) for w in raw_lw_words})
+
+    def _group_filter(group: frozenset) -> Q:
+        q = Q()
+        for w in group:
+            q |= (
+                Q(name_bn__icontains=w) | Q(name_en__icontains=w)
+                | Q(description_bn__icontains=w) | Q(description_en__icontains=w)
+                | Q(variants__attribute_values__attribute_value__value_en__iexact=w)
+                | Q(variants__attribute_values__attribute_value__value_bn__iexact=w)
+                | Q(category__name_bn__icontains=w) | Q(category__name_en__icontains=w)
+            )
+        return q
+
+    group_freq = {
+        group: Product.objects.filter(is_active=True).filter(_group_filter(group)).distinct().count()
+        for group in scoring_groups
     }
 
     def relevance(p):
@@ -393,14 +472,14 @@ def _find_products(query: str, limit: int = 8, min_price=None, max_price=None) -
             _word_set(f'{p.category.name_bn} {p.category.name_en}') if p.category else set()
         )
         score = 0.0
-        for w in lw_words:
-            weight = total_active / max(1, word_freq[w])
+        for group in scoring_groups:
+            weight = total_active / max(1, group_freq[group])
             # Name and variant-value matches (e.g. an exact size/color this
             # product actually has) count the same, both stronger evidence
             # than a word merely mentioned in free-text description — a
             # variant match is exactly as decisive as the name itself for
             # telling two color/size siblings apart.
-            if w in prod_name_words or w in prod_variant_words:
+            if group & prod_name_words or group & prod_variant_words:
                 score += 3.0 * weight
             # Weighted like a description hit, not a name hit — naming a
             # category is real evidence (e.g. "থালি" -> everything filed
@@ -408,7 +487,7 @@ def _find_products(query: str, limit: int = 8, min_price=None, max_price=None) -
             # product's OWN name, since every product sharing that category
             # would otherwise score identically regardless of how well each
             # one individually matches the rest of the query.
-            elif w in prod_desc_words or w in prod_category_words:
+            elif group & prod_desc_words or group & prod_category_words:
                 score += 1.0 * weight
         return score
 
@@ -1439,7 +1518,13 @@ def describe_image_for_search(image_bytes: bytes, mime_type: str) -> str:
     s = SiteSetting.get()
     if not s.gemini_api_key:
         return ''
-    client = genai.Client(api_key=s.gemini_api_key, http_options=types.HttpOptions(timeout=15000))
+    client = genai.Client(
+        api_key=s.gemini_api_key,
+        http_options=types.HttpOptions(
+            timeout=15000,
+            retry_options=types.HttpRetryOptions(attempts=3, initial_delay=0.5, max_delay=3),
+        ),
+    )
     model = s.gemini_model or 'gemini-3.1-flash-lite'
     try:
         response = client.models.generate_content(
@@ -1481,16 +1566,46 @@ def answer(message: str, history: list[dict] | None = None, incoming_pending_ord
     if not s.gemini_api_key:
         raise RuntimeError('Gemini API key is not configured')
 
-    client = genai.Client(api_key=s.gemini_api_key, http_options=types.HttpOptions(timeout=15000))
+    # The SDK does NOT retry anything by default (HttpRetryOptions=None means
+    # exactly one attempt, no exceptions) — a bare 429/503 blip from Gemini
+    # otherwise surfaces immediately as the generic "can't help right now"
+    # message to the customer. 400s (bad request — a real bug, not a
+    # transient issue) are correctly excluded from the SDK's retryable set,
+    # so this only ever retries genuinely transient failures.
+    client = genai.Client(
+        api_key=s.gemini_api_key,
+        http_options=types.HttpOptions(
+            timeout=15000,
+            retry_options=types.HttpRetryOptions(attempts=3, initial_delay=0.5, max_delay=3),
+        ),
+    )
     model = s.gemini_model or 'gemini-3.1-flash-lite'
 
+    # Gemini requires contents to strictly alternate user/model — but the
+    # frontend sometimes appends two 'model' turns in a row with no 'user'
+    # turn between them (e.g. the real reply, then a synthetic "Confirmed:
+    # ... added to the order" status message after a checkbox-based pick —
+    # see SupportChatWidget.tsx's handleOrderSelectedProducts). Sent as-is,
+    # that produced a 400 INVALID_ARGUMENT from the API — and since history
+    # always includes everything before, the broken turn poisoned every
+    # subsequent message in that session, not just the one that caused it.
+    # Merging consecutive same-role turns into one (newline-joined) keeps
+    # all the text while guaranteeing valid alternation no matter what shape
+    # the frontend's history is in.
     contents: list[types.Content] = []
     for turn in (history or [])[-_MAX_HISTORY_TURNS:]:
         role = 'model' if turn.get('role') == 'model' else 'user'
         text = str(turn.get('text', ''))[:2000]
-        if text:
+        if not text:
+            continue
+        if contents and contents[-1].role == role:
+            contents[-1].parts[0].text += '\n' + text
+        else:
             contents.append(types.Content(role=role, parts=[types.Part(text=text)]))
-    contents.append(types.Content(role='user', parts=[types.Part(text=message[:2000])]))
+    if contents and contents[-1].role == 'user':
+        contents[-1].parts[0].text += '\n' + message[:2000]
+    else:
+        contents.append(types.Content(role='user', parts=[types.Part(text=message[:2000])]))
 
     function_declarations = list(_FUNCTION_DECLARATIONS)
     system_instruction = _SYSTEM_INSTRUCTION_BASE
