@@ -177,6 +177,7 @@ class ProductSerializer(serializers.ModelSerializer):
     package_items        = PackageItemReadSerializer(many=True, read_only=True)
     variants             = serializers.SerializerMethodField()
     variant_attribute_types = serializers.SerializerMethodField()
+    listing_variant_id   = serializers.SerializerMethodField()
 
     def _is_staff(self):
         request = self.context.get('request')
@@ -258,6 +259,14 @@ class ProductSerializer(serializers.ModelSerializer):
 
     def get_variants(self, obj):
         return ProductVariantSerializer(self._visible_variants(obj), many=True, context=self.context).data
+
+    def get_listing_variant_id(self, obj):
+        # Set by ProductService._explode_variants when the storefront list
+        # asked for one row per variant — tells the frontend which entry in
+        # `variants` this particular listing row/card represents. None for
+        # every other caller (admin Product List, POS, product detail page).
+        variant = getattr(obj, '_listing_variant', None)
+        return str(variant.id) if variant else None
     visual_attribute_type_code = serializers.CharField(source='visual_attribute_type.code', read_only=True, default=None)
     category_name_bn     = serializers.CharField(source='category.name_bn', read_only=True)
     category_name_en     = serializers.CharField(source='category.name_en', read_only=True)
@@ -358,6 +367,7 @@ class ProductSerializer(serializers.ModelSerializer):
             'unit_bn', 'unit_en', 'weight_kg',
             'is_package', 'discount_type', 'discount_value', 'is_active', 'badges',
             'stock_on_hand', 'qr_printed_count', 'images', 'package_items', 'variants', 'variant_attribute_types', 'visual_attribute_type_code',
+            'listing_variant_id',
             'average_rating', 'review_count', 'can_delete',
             'seo_title_bn', 'seo_title_en', 'meta_description_bn', 'meta_description_en',
             'focus_keyword', 'canonical_url',

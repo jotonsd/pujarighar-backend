@@ -181,7 +181,7 @@ class ProductService:
             )
         )
 
-    def list_products(self, category=None, brand=None, search='', is_package=None, min_price=None, max_price=None, include_inactive=False, ordering=None, has_discount=False, is_active=None, badges=None, payment_method=None, in_stock=None, personalize_user=None, personalize_guest_id='', channel=None):
+    def list_products(self, category=None, brand=None, search='', is_package=None, min_price=None, max_price=None, include_inactive=False, ordering=None, has_discount=False, is_active=None, badges=None, payment_method=None, in_stock=None, personalize_user=None, personalize_guest_id='', channel=None, expand_variants=False):
         qs = Product.objects.select_related('category', 'brand', 'visual_attribute_type').prefetch_related('images__visual_value', 'package_items', 'variants__attribute_values__attribute_value__attribute_type')
         qs = self._with_ratings(qs)
         qs = self._with_stock(qs)
@@ -223,9 +223,14 @@ class ProductService:
             qs = qs.filter(Q(name_bn__icontains=search) | Q(name_en__icontains=search) | Q(sku__icontains=search))
         if is_package is not None:
             qs = qs.filter(is_package=str(is_package).lower() == 'true')
-        if min_price is not None:
+        # When exploding into per-variant rows below, price filtering happens
+        # per-row against each variant's own effective price instead — a
+        # product whose unit_price falls outside the range but has a
+        # cheaper/pricier variant override shouldn't be excluded (or kept)
+        # based on unit_price alone.
+        if min_price is not None and not expand_variants:
             qs = qs.filter(unit_price__gte=min_price)
-        if max_price is not None:
+        if max_price is not None and not expand_variants:
             qs = qs.filter(unit_price__lte=max_price)
         if has_discount:
             today = timezone.now().date()
@@ -300,7 +305,47 @@ class ProductService:
             # to the badge-priority ranking. Either way, falls back to the
             # model's default ordering (-created_at) as the final tiebreak.
             qs = self._personalize_ordering(qs, personalize_user)
+        if expand_variants:
+            return self._explode_variants(qs, min_price=min_price, max_price=max_price)
         return qs
+
+    def _explode_variants(self, qs, min_price=None, max_price=None):
+        """Turns a product queryset into a flat, ordered list of "listing
+        rows" — one row per active variant for a product that has any, or
+        one row (the product itself) for a product with none — so the
+        storefront can show each variant as its own card. Returns plain
+        Product instances (shallow-copied per row so each can carry its own
+        `_listing_variant` without the rows sharing state), in the same
+        relative order as `qs`, suitable for passing straight into
+        paginate_queryset (which accepts any list, not just a queryset) and
+        then ProductSerializer.
+
+        Price filtering happens here instead of in SQL (see list_products)
+        so it's evaluated against each row's actual effective price —
+        a variant's own price_override, or the product's own price when it
+        has no variants."""
+        import copy as _copy
+        rows = []
+        for product in qs:
+            variants = [v for v in product.variants.all() if v.is_active]
+            if not variants:
+                price = product.effective_price
+                if min_price is not None and price < Decimal(str(min_price)):
+                    continue
+                if max_price is not None and price > Decimal(str(max_price)):
+                    continue
+                rows.append(product)
+                continue
+            for variant in variants:
+                price = variant.effective_price
+                if min_price is not None and price < Decimal(str(min_price)):
+                    continue
+                if max_price is not None and price > Decimal(str(max_price)):
+                    continue
+                row = _copy.copy(product)
+                row._listing_variant = variant
+                rows.append(row)
+        return rows
 
     def _personalize_ordering(self, qs, user):
         order_by = []

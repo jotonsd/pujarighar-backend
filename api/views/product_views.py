@@ -85,6 +85,9 @@ def list_products(request):
             personalize_user=None if is_staff else user,
             personalize_guest_id='' if is_staff else guest_id,
             channel=channel,
+            # Opt-in only — admin Product List and POS keep one row per
+            # product; only the storefront grids pass this explicitly.
+            expand_variants=request.query_params.get('expand_variants', '').lower() == 'true',
         )
         page_data, pagination = paginate_queryset(qs, request)
 
@@ -133,6 +136,8 @@ def get_recommended_products(request):
     except ValueError:
         limit = 12
     products = _svc.get_recommended_products(user, guest_id, limit=limit)
+    if request.query_params.get('expand_variants', '').lower() == 'true':
+        products = _svc._explode_variants(products)[:limit]
     return ApiResponse(
         message="Recommended products retrieved",
         data=ProductSerializer(products, many=True, context=_ctx(request)).data,
@@ -554,10 +559,11 @@ def popular_by_category(request):
                 Product.objects
                 .filter(category=cat, is_active=True, is_package=False)
                 .select_related('category', 'brand')
-                .prefetch_related('images')
+                .prefetch_related('images', 'variants')
                 .annotate(total_sold=Coalesce(sold_sq, Value(Decimal('0')), output_field=DecimalField()))
                 .order_by('-total_sold')[:12]
             )
+            products = _svc._explode_variants(products)[:12]
             if products:
                 result.append({
                     'category': CategorySerializer(cat).data,
