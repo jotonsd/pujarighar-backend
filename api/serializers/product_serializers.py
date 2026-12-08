@@ -228,13 +228,14 @@ class ProductSerializer(serializers.ModelSerializer):
         # A photo tagged to a color (ProductImage.visual_value) is a
         # separate record from the ProductVariant combination for that
         # color — deactivating the variant doesn't touch the photo at all.
-        # Without this, a customer still sees the deactivated color's image
-        # in the gallery/carousel even though that color can no longer be
-        # selected, implying it's available when it isn't. Hide any image
-        # whose tagged value has no remaining ACTIVE variant using it,
-        # unless staff explicitly asked for everything (include_inactive) —
-        # an untagged image (visual_value is None) is never a variant
-        # photo, so it's always shown.
+        # Without this, a customer still sees a color's image in the
+        # gallery/carousel even though that color can no longer be bought
+        # (deactivated, or every variant using it is out of stock), implying
+        # it's available when it isn't. Hide any image whose tagged value
+        # has no remaining variant that is BOTH active AND in stock, unless
+        # staff explicitly asked for everything (include_inactive) — an
+        # untagged image (visual_value is None) is never a variant photo,
+        # so it's always shown.
         images = list(obj.images.all())
         if self._is_staff() and self._include_inactive():
             return ProductImageSerializer(images, many=True, context=self.context).data
@@ -252,6 +253,7 @@ class ProductSerializer(serializers.ModelSerializer):
         active_value_ids = {
             av.attribute_value_id
             for v in self._visible_variants(obj)
+            if v.stock_on_hand > 0
             for av in v.attribute_values.all()
         }
         visible = [img for img in images if img.visual_value_id is None or img.visual_value_id in active_value_ids]

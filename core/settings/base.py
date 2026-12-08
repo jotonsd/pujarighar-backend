@@ -87,27 +87,19 @@ INSTALLED_APPS = [
 
 ASGI_APPLICATION = 'core.asgi.application'
 
-# In-memory is fine for a single-process local-dev server, but — same
-# multi-worker gotcha as the CACHES block below — silently broken in
-# production: two websocket connections (e.g. the desktop/phone POS pairing
-# in api/consumers.py's PosPairConsumer) landing on different Gunicorn
-# workers never see each other's group_send, since each worker gets its own
-# disconnected in-memory layer. Reuses the same REDIS_URL as CACHES so every
-# worker shares one layer; falls back to in-memory when it's unset (local
-# dev, or a host with no Redis).
-if config('REDIS_URL', default=''):
-    CHANNEL_LAYERS = {
-        'default': {
-            'BACKEND': 'channels_redis.core.RedisChannelLayer',
-            'CONFIG': {'hosts': [config('REDIS_URL', default='')]},
-        },
-    }
-else:
-    CHANNEL_LAYERS = {
-        'default': {
-            'BACKEND': 'channels.layers.InMemoryChannelLayer',
-        },
-    }
+# TEMPORARILY reverted to in-memory for every environment — switching this
+# to channels_redis (so websocket groups are shared across worker
+# processes; see git history on this block) broke the POS pairing socket
+# in production outright (connection upgrades, then immediately closes)
+# instead of just the original intermittent multi-worker issue it was
+# meant to fix. Needs the production REDIS_URL's actual scheme/auth format
+# checked against channels_redis before re-enabling — don't re-apply
+# without reproducing success against prod's real Redis first.
+CHANNEL_LAYERS = {
+    'default': {
+        'BACKEND': 'channels.layers.InMemoryChannelLayer',
+    },
+}
 
 MIDDLEWARE = [
     'django.middleware.security.SecurityMiddleware',
