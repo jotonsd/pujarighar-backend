@@ -239,6 +239,18 @@ class ProductSerializer(serializers.ModelSerializer):
         images = list(obj.images.all())
         if self._is_staff() and self._include_inactive():
             return ProductImageSerializer(images, many=True, context=self.context).data
+        listing_variant = getattr(obj, '_listing_variant', None)
+        if listing_variant is not None:
+            # This row is one exploded-variant "card" (see
+            # ProductService._explode_variants), not the full product detail
+            # page — its gallery must show only THIS variant's own color
+            # photo(s), not every other in-stock color on the base product.
+            # Without this, a card labeled e.g. "Blue, 6" auto-rotated
+            # through Orange/Green photos too, looking like the wrong
+            # product's images were attached to the card.
+            own_value_ids = {av.attribute_value_id for av in listing_variant.attribute_values.all()}
+            visible = [img for img in images if img.visual_value_id is None or img.visual_value_id in own_value_ids]
+            return ProductImageSerializer(visible, many=True, context=self.context).data
         all_variants = list(obj.variants.all())
         if not all_variants:
             # No variant system on this product at all — a color-tagged
