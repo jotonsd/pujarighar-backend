@@ -1045,27 +1045,38 @@ def _add_order_item(product_query: str, quantity, current_order: dict | None = N
     )
 
 
-def add_order_items_by_id(product_ids: list, current_order: dict | None = None) -> dict:
-    """The checkbox-multi-select "Order selected" path — unlike _add_order_item
-    above (which resolves ONE product from the model's own text guess, with
-    all the name-collision/ambiguity risk that implies), every id here came
-    straight from a real search_products result the customer already saw and
-    explicitly ticked. No text matching, no LLM call, no ambiguity possible
-    — purely deterministic, so it's called directly from the view, never
-    routed through the Gemini tool-calling loop at all."""
-    # Checkbox picks carry no variant info today (the picker UI only ticks a
-    # product, not a specific color/size) — always variant_id=None here. A
-    # variant-bearing product added this way still resolves at the
-    # product's own (cheapest-variant) price/stock, same as before this
-    # fix; closing that gap needs a variant picker in the checkbox UI
-    # itself, out of scope for this pass.
+def add_order_items_by_id(id_pairs: list, current_order: dict | None = None) -> dict:
+    """Used by both the checkbox multi-select "Order selected" path AND a
+    disambiguation-candidate click — unlike _add_order_item above (which
+    resolves ONE product from the model's own text guess, with all the
+    name-collision/ambiguity risk that implies), every (product_id,
+    variant_id) pair here came straight from a real search_products/
+    candidates result the customer already saw. No text matching, no LLM
+    call, no ambiguity possible — purely deterministic, so it's called
+    directly from the view, never routed through the Gemini tool-calling
+    loop at all.
+
+    This is also why candidate clicks resolve this way instead of re-sending
+    the candidate's name as a chat message: two candidates can share an
+    IDENTICAL display name (e.g. the same product listed twice in the
+    catalog at different prices — observed in production), which made
+    re-sending that name as "the answer" re-trigger the exact same
+    ambiguity forever, since the model had no way to tell which one the
+    customer meant from text alone.
+
+    id_pairs: list of (product_id, variant_id | None) tuples."""
     existing_items = (current_order or {}).get('items') or []
     id_items = [
         {'product_id': it['product_id'], 'variant_id': it.get('variant_id'), 'quantity': it['quantity']}
         for it in existing_items
     ]
-    for new_id in dict.fromkeys(str(pid) for pid in product_ids):  # de-dup, preserve order
-        _merge_id_item(id_items, new_id, None, 1)
+    seen = set()
+    for product_id, variant_id in id_pairs:
+        key = (str(product_id), str(variant_id) if variant_id else None)
+        if key in seen:  # de-dup, preserve order
+            continue
+        seen.add(key)
+        _merge_id_item(id_items, key[0], key[1], 1)
 
     resolved, error, _ = _resolve_items_by_id(id_items)
     if error:

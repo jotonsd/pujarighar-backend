@@ -57,19 +57,25 @@ def support_chat(request):
 @permission_classes([AllowAny])
 @throttle_classes([SupportChatAddItemsThrottle])
 def support_chat_add_items(request):
-    """Checkbox multi-select 'Order selected' — adds known product_ids
-    straight to the order preview, no Gemini call (see
+    """Checkbox multi-select 'Order selected' AND single disambiguation-
+    candidate clicks — adds known (product_id, variant_id) pairs straight to
+    the order preview, no Gemini call (see
     support_chat_service.add_order_items_by_id for why this is safe to
     resolve deterministically instead of through the AI chat loop)."""
-    product_ids = request.data.get('product_ids')
-    if not isinstance(product_ids, list) or not product_ids:
-        return ApiResponse(message='product_ids is required', errors='product_ids is required', status_code=400)
+    items = request.data.get('items')
+    if not isinstance(items, list) or not items:
+        return ApiResponse(message='items is required', errors='items is required', status_code=400)
+    id_pairs = []
+    for it in items:
+        if not isinstance(it, dict) or not it.get('product_id'):
+            return ApiResponse(message='Each item needs a product_id', errors='invalid items', status_code=400)
+        id_pairs.append((str(it['product_id']), str(it['variant_id']) if it.get('variant_id') else None))
     pending_order = request.data.get('pending_order')
     if not isinstance(pending_order, dict):
         pending_order = None
 
     try:
-        result = support_chat_service.add_order_items_by_id(product_ids, pending_order)
+        result = support_chat_service.add_order_items_by_id(id_pairs, pending_order)
         if 'error' in result:
             return ApiResponse(message=result['error'], errors=result['error'], status_code=422)
         return ApiResponse(message='Items added', data=result)
