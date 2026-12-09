@@ -5,7 +5,7 @@ from django.contrib.auth.tokens import default_token_generator
 from django.utils.encoding import force_bytes, force_str
 from django.utils.http import urlsafe_base64_decode, urlsafe_base64_encode
 from rest_framework import status
-from rest_framework.decorators import api_view, permission_classes
+from rest_framework.decorators import api_view, permission_classes, authentication_classes
 from rest_framework.permissions import AllowAny, IsAuthenticated
 from rest_framework_simplejwt.views import TokenRefreshView
 
@@ -24,6 +24,7 @@ _auth = AuthService()
 
 @api_view(['POST'])
 @permission_classes([AllowAny])
+@authentication_classes([])
 def register(request):
     serializer = RegisterSerializer(data=request.data)
     if not serializer.is_valid():
@@ -60,6 +61,7 @@ def _link_guest_orders(user) -> None:
 
 @api_view(['POST'])
 @permission_classes([AllowAny])
+@authentication_classes([])
 def login(request):
     serializer = LoginSerializer(data=request.data)
     if not serializer.is_valid():
@@ -83,6 +85,7 @@ def login(request):
 
 @api_view(['POST'])
 @permission_classes([AllowAny])
+@authentication_classes([])
 def forgot_password(request):
     serializer = ForgotPasswordSerializer(data=request.data)
     if not serializer.is_valid():
@@ -107,6 +110,7 @@ def forgot_password(request):
 
 @api_view(['POST'])
 @permission_classes([AllowAny])
+@authentication_classes([])
 def reset_password(request):
     serializer = ResetPasswordSerializer(data=request.data)
     if not serializer.is_valid():
@@ -204,6 +208,7 @@ def _oauth_login_or_create(email: str, name: str, picture: str, provider_label: 
 
 @api_view(['POST'])
 @permission_classes([AllowAny])
+@authentication_classes([])
 def google_login(request):
     if not SiteSetting.get().google_login_enabled:
         return ApiResponse(
@@ -260,6 +265,7 @@ def google_login(request):
 
 @api_view(['POST'])
 @permission_classes([AllowAny])
+@authentication_classes([])
 def facebook_login(request):
     if not SiteSetting.get().facebook_login_enabled:
         return ApiResponse(
