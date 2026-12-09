@@ -689,7 +689,7 @@ class AccountingService:
         )
         top_products = [
             {
-                'id':       str(r['product__id']),
+                'id':       r['product__id'],
                 'name_bn':  r['product__name_bn'],
                 'name_en':  r['product__name_en'] or r['product__name_bn'],
                 'revenue':  str(r['revenue'] or 0),
