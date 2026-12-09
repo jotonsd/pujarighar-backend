@@ -395,12 +395,16 @@ def send_payment_link(request, pk):
         return ApiResponse(message='Order is cancelled/returned', errors='Order is cancelled/returned', status_code=422)
     try:
         if order.payment_method == 'MANUAL_QR':
+            if not PaymentMethod.objects.filter(code='MANUAL_QR', is_enabled=True).exists():
+                return ApiResponse(message='Bangla QR payment is disabled', errors='Bangla QR payment is disabled', status_code=422)
             # No gateway session to generate — the link is just the public
             # re-pay page, keyed by the order's own id, where the customer
             # sees the Bangla QR again and can upload a fresh receipt.
             locale = order.customer.preferred_language if (order.customer and order.customer.preferred_language) else 'bn'
             gateway_url = f'{django_settings.FRONTEND_URL}/{locale}/pay-qr/{order.id}'
         else:
+            if not PaymentMethod.objects.filter(code='SSLCOMMERZ', is_enabled=True).exists():
+                return ApiResponse(message='Online payment is disabled', errors='Online payment is disabled', status_code=422)
             gateway_url = SSLCommerzService().initiate_payment(order, django_settings.BACKEND_URL)
         # notify=false: admin just wants the link itself (e.g. to paste into
         # WhatsApp manually) — skip the SMS/email send entirely rather than
