@@ -674,7 +674,7 @@ class CourierService:
                 body_bn=body_bn,
                 body_en=body_en,
                 reference_type='COURIER_STATUS',
-                reference_id=order.id,
+                reference_id=str(order.legacy_uuid),
             )
             for admin in admins
         ]

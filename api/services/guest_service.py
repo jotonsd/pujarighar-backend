@@ -417,7 +417,7 @@ class GuestCheckoutService:
                 body_bn=f'{name_bn} থেকে **{amount}** মূল্যের অর্ডার।',
                 body_en=f'Order of **{amount}** from {name_en}.',
                 reference_type='ORDER_CREATED',
-                reference_id=order.id,
+                reference_id=str(order.legacy_uuid),
             )
             for admin in admins
         ]

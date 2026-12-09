@@ -59,7 +59,7 @@ def _notify_order_edit(order: SalesOrder, title_bn: str, title_en: str, body_bn:
         Notification(
             user=admin, title_bn=title_bn, title_en=title_en,
             body_bn=body_bn, body_en=body_en,
-            reference_type='ORDER_EDITED', reference_id=order.id,
+            reference_type='ORDER_EDITED', reference_id=str(order.legacy_uuid),
         )
         for admin in admins
     ]
@@ -1712,14 +1712,14 @@ class OrderService:
             body_bn=f'আপনার অর্ডার #{order.order_number} এখন {label["bn"]}।',
             body_en=f'Your order #{order.order_number} is now {label["en"]}.',
             reference_type='STATUS_CHANGED',
-            reference_id=order.id,
+            reference_id=str(order.legacy_uuid),
         )
         broadcast_notification(notification)
         send_push_to_user(
             order.customer,
             title_bn=notification.title_bn, title_en=notification.title_en,
             body_bn=notification.body_bn, body_en=notification.body_en,
-            data={'reference_type': 'STATUS_CHANGED', 'reference_id': str(order.id)},
+            data={'reference_type': 'STATUS_CHANGED', 'reference_id': str(order.legacy_uuid)},
         )
 
     def _notify_delivery_person(self, order: SalesOrder, delivery_person: User) -> None:
@@ -1730,6 +1730,6 @@ class OrderService:
             body_bn=f'অর্ডার #{order.order_number} আপনার কাছে ডেলিভারির জন্য এসাইন্ড করা হয়েছে।',
             body_en=f'Order #{order.order_number} has been assigned to you for delivery.',
             reference_type='STATUS_CHANGED',
-            reference_id=order.id,
+            reference_id=str(order.legacy_uuid),
         )
         broadcast_notification(notification)

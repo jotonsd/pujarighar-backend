@@ -90,7 +90,7 @@ def notify_admins_manual_payment(order: SalesOrder) -> None:
             body_bn=f'{name_bn} থেকে **{amount}** টাকার QR পেমেন্ট রিসিট যাচাই বাকি।',
             body_en=f'{name_en} uploaded a QR payment receipt of **{amount}** — needs review.',
             reference_type='MANUAL_PAYMENT_PENDING',
-            reference_id=order.id,
+            reference_id=str(order.legacy_uuid),
         )
         for admin in admins
     ]
@@ -114,14 +114,14 @@ def notify_customer_manual_payment_pending(order: SalesOrder) -> None:
         body_bn=f'আপনার অর্ডার #{order.order_number}-এর **{amount}** টাকার QR পেমেন্ট রিসিট পাওয়া গেছে। অ্যাডমিন যাচাই করার পর অর্ডার নিশ্চিত হবে।',
         body_en=f'We received your **{amount}** QR payment receipt for order #{order.order_number}. Your order will be confirmed once admin reviews it.',
         reference_type='MANUAL_PAYMENT_PENDING',
-        reference_id=order.id,
+        reference_id=str(order.legacy_uuid),
     )
     broadcast_notification(notification)
     send_push_to_user(
         order.customer,
         title_bn=notification.title_bn, title_en=notification.title_en,
         body_bn=notification.body_bn, body_en=notification.body_en,
-        data={'reference_type': 'MANUAL_PAYMENT_PENDING', 'reference_id': str(order.id)},
+        data={'reference_type': 'MANUAL_PAYMENT_PENDING', 'reference_id': str(order.legacy_uuid)},
     )
 
 
@@ -433,7 +433,7 @@ class CheckoutService:
                 body_bn=f'{name_bn} থেকে **{amount}** মূল্যের অর্ডার।',
                 body_en=f'Order of **{amount}** from {name_en}.',
                 reference_type='ORDER_CREATED',
-                reference_id=order.id,
+                reference_id=str(order.legacy_uuid),
             )
             for admin in admins
         ]
@@ -453,12 +453,12 @@ class CheckoutService:
             body_bn=f'আপনার অর্ডার #{order.order_number} সফলভাবে গৃহীত হয়েছে।',
             body_en=f'Your order #{order.order_number} has been placed successfully.',
             reference_type='ORDER_CREATED',
-            reference_id=order.id,
+            reference_id=str(order.legacy_uuid),
         )
         broadcast_notification(notification)
         send_push_to_user(
             user,
             title_bn=notification.title_bn, title_en=notification.title_en,
             body_bn=notification.body_bn, body_en=notification.body_en,
-            data={'reference_type': 'ORDER_CREATED', 'reference_id': str(order.id)},
+            data={'reference_type': 'ORDER_CREATED', 'reference_id': str(order.legacy_uuid)},
         )

@@ -381,7 +381,7 @@ class SSLCommerzService:
                 body_bn=f'{name_bn}-এর অর্ডারের **{amount}** পেমেন্ট নিশ্চিত হয়েছে।\nপেমেন্ট পদ্ধতি: **{method_bn}**',
                 body_en=f'Payment of **{amount}** confirmed for {name_en}\'s order.\nPayment Method: **{method_en}**',
                 reference_type='PAYMENT_CONFIRMED',
-                reference_id=order.id,
+                reference_id=str(order.legacy_uuid),
             )
             for admin in admins
         ]
@@ -404,14 +404,14 @@ class SSLCommerzService:
             body_bn=f'আপনার অর্ডার #{order.order_number}-এর **{amount}** পেমেন্ট সফলভাবে সম্পন্ন হয়েছে।\nপেমেন্ট পদ্ধতি: **{method_bn}**',
             body_en=f'Your **{amount}** payment for order #{order.order_number} was successful.\nPayment Method: **{method_en}**',
             reference_type='PAYMENT_CONFIRMED',
-            reference_id=order.id,
+            reference_id=str(order.legacy_uuid),
         )
         broadcast_notification(notification)
         send_push_to_user(
             order.customer,
             title_bn=notification.title_bn, title_en=notification.title_en,
             body_bn=notification.body_bn, body_en=notification.body_en,
-            data={'reference_type': 'PAYMENT_CONFIRMED', 'reference_id': str(order.id)},
+            data={'reference_type': 'PAYMENT_CONFIRMED', 'reference_id': str(order.legacy_uuid)},
         )
 
     def _deduct_stock(self, order: SalesOrder) -> None:
