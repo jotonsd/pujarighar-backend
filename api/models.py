@@ -914,6 +914,8 @@ ALLOWED_TRANSITIONS = {
 
 
 class SalesOrder(BaseModel):
+    id                   = models.BigAutoField(primary_key=True)
+    legacy_uuid          = models.UUIDField(null=True, blank=True, unique=True, editable=False)
     order_number        = models.CharField(max_length=30, unique=True)
     customer            = models.ForeignKey(User, null=True, blank=True, on_delete=models.PROTECT, related_name='orders')
     # The staff member who rang up a POS sale — distinct from `customer`
@@ -1027,7 +1029,8 @@ class SalesOrder(BaseModel):
 
 
 class SalesOrderItem(models.Model):
-    id              = models.UUIDField(primary_key=True, default=uuid4, editable=False)
+    id              = models.BigAutoField(primary_key=True)
+    legacy_uuid     = models.UUIDField(null=True, blank=True, unique=True, editable=False)
     order           = models.ForeignKey(SalesOrder, on_delete=models.CASCADE, related_name='items')
     product         = models.ForeignKey(Product, on_delete=models.PROTECT)
     product_name_bn = models.CharField(max_length=300)
@@ -1070,7 +1073,8 @@ class Exchange(BaseModel):
 
 
 class ExchangeItem(models.Model):
-    id            = models.UUIDField(primary_key=True, default=uuid4, editable=False)
+    id            = models.BigAutoField(primary_key=True)
+    legacy_uuid   = models.UUIDField(null=True, blank=True, unique=True, editable=False)
     exchange      = models.ForeignKey(Exchange, on_delete=models.CASCADE, related_name='items')
     original_item = models.ForeignKey(SalesOrderItem, on_delete=models.PROTECT, related_name='exchange_items')
     quantity      = models.DecimalField(max_digits=10, decimal_places=3)
@@ -1082,7 +1086,8 @@ class ExchangeItem(models.Model):
 
 
 class OrderStatusLog(models.Model):
-    id          = models.UUIDField(primary_key=True, default=uuid4, editable=False)
+    id          = models.BigAutoField(primary_key=True)
+    legacy_uuid = models.UUIDField(null=True, blank=True, unique=True, editable=False)
     order       = models.ForeignKey(SalesOrder, on_delete=models.CASCADE, related_name='status_logs')
     from_status = models.CharField(max_length=20, blank=True)
     to_status   = models.CharField(max_length=20)
@@ -1103,7 +1108,8 @@ class PaymentTransaction(models.Model):
         ('CANCELLED', 'বাতিল'),
     ]
 
-    id           = models.UUIDField(primary_key=True, default=uuid4, editable=False)
+    id           = models.BigAutoField(primary_key=True)
+    legacy_uuid  = models.UUIDField(null=True, blank=True, unique=True, editable=False)
     order        = models.OneToOneField(SalesOrder, on_delete=models.CASCADE, related_name='payment_transaction')
     tran_id      = models.CharField(max_length=100, unique=True)
     session_key  = models.CharField(max_length=200, blank=True)
@@ -1130,7 +1136,8 @@ class ManualPaymentProof(models.Model):
         ('REJECTED', 'প্রত্যাখ্যাত'),
     ]
 
-    id             = models.UUIDField(primary_key=True, default=uuid4, editable=False)
+    id             = models.BigAutoField(primary_key=True)
+    legacy_uuid    = models.UUIDField(null=True, blank=True, unique=True, editable=False)
     order          = models.OneToOneField(SalesOrder, on_delete=models.CASCADE, related_name='manual_payment_proof')
     receipt_image  = models.ImageField(upload_to='manual_payment_receipts/')
     # The bKash/Nagad/bank number the customer paid FROM — optional, but
@@ -1163,7 +1170,8 @@ class PendingCheckout(models.Model):
         ('FAILED',    'ব্যর্থ'),
         ('CANCELLED', 'বাতিল'),
     ]
-    id     = models.UUIDField(primary_key=True, default=uuid4, editable=False)
+    id     = models.BigAutoField(primary_key=True)
+    legacy_uuid = models.UUIDField(null=True, blank=True, unique=True, editable=False)
     tran_id = models.CharField(max_length=100, unique=True)
     status  = models.CharField(max_length=20, choices=STATUS_CHOICES, default='PENDING')
 
@@ -1255,7 +1263,8 @@ class Account(models.Model):
 
 
 class JournalEntry(models.Model):
-    id             = models.UUIDField(primary_key=True, default=uuid4, editable=False)
+    id             = models.BigAutoField(primary_key=True)
+    legacy_uuid    = models.UUIDField(null=True, blank=True, unique=True, editable=False)
     entry_number   = models.CharField(max_length=30, unique=True)
     reference_type = models.CharField(max_length=30, choices=[
         ('PURCHASE',         'ক্রয়'),
@@ -1290,7 +1299,8 @@ class JournalEntry(models.Model):
 
 
 class JournalLine(models.Model):
-    id            = models.UUIDField(primary_key=True, default=uuid4, editable=False)
+    id            = models.BigAutoField(primary_key=True)
+    legacy_uuid   = models.UUIDField(null=True, blank=True, unique=True, editable=False)
     journal_entry = models.ForeignKey(JournalEntry, on_delete=models.CASCADE, related_name='lines')
     account       = models.ForeignKey(Account, on_delete=models.PROTECT)
     debit         = models.DecimalField(max_digits=12, decimal_places=2, default=0)
@@ -2146,6 +2156,8 @@ class CourierProvider(models.Model):
 
 
 class CourierConsignment(BaseModel):
+    id               = models.BigAutoField(primary_key=True)
+    legacy_uuid      = models.UUIDField(null=True, blank=True, unique=True, editable=False)
     order            = models.OneToOneField(SalesOrder, on_delete=models.CASCADE, related_name='courier_consignment')
     provider         = models.ForeignKey(CourierProvider, on_delete=models.PROTECT, related_name='consignments')
     consignment_id   = models.CharField(max_length=50, blank=True, default='')

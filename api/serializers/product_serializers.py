@@ -137,7 +137,7 @@ class ProductImageSerializer(serializers.ModelSerializer):
 
 
 class PackageItemReadSerializer(serializers.ModelSerializer):
-    component_id      = serializers.UUIDField(source='component.id', read_only=True)
+    component_id      = serializers.IntegerField(source='component.id', read_only=True)
     component_name_bn = serializers.CharField(source='component.name_bn', read_only=True)
     component_name_en = serializers.CharField(source='component.name_en', read_only=True)
     component_sku     = serializers.CharField(source='component.sku', read_only=True)
@@ -158,7 +158,7 @@ class PackageItemReadSerializer(serializers.ModelSerializer):
 
 
 class PackageItemWriteSerializer(serializers.Serializer):
-    component_id = serializers.UUIDField()
+    component_id = serializers.IntegerField()
     quantity     = serializers.DecimalField(max_digits=10, decimal_places=3, min_value=Decimal('0.001'))
 
     def validate_component_id(self, value):
@@ -467,7 +467,7 @@ class StockMovementSerializer(serializers.ModelSerializer):
 class StockAdjustSerializer(serializers.Serializer):
     movement_type  = serializers.ChoiceField(choices=['PURCHASE', 'ADJUSTMENT', 'SUPPLIER_RETURN'])
     quantity       = serializers.DecimalField(max_digits=12, decimal_places=3)
-    variant_id     = serializers.UUIDField(required=False, allow_null=True, default=None)
+    variant_id     = serializers.IntegerField(required=False, allow_null=True, default=None)
     unit_cost      = serializers.DecimalField(max_digits=12, decimal_places=2, required=False, default=Decimal('0'))
     unit_price     = serializers.DecimalField(max_digits=12, decimal_places=2, required=False, allow_null=True, default=None)
     supplier_id    = serializers.UUIDField(required=False, allow_null=True, default=None)

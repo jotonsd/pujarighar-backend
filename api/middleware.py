@@ -27,11 +27,11 @@ class MaintenanceModeMiddleware:
 
     @staticmethod
     def _is_admin(request) -> bool:
-        from rest_framework_simplejwt.authentication import JWTAuthentication
+        from api.authentication import SafeJWTAuthentication
         from rest_framework_simplejwt.exceptions import InvalidToken
 
         try:
-            auth = JWTAuthentication().authenticate(request)
+            auth = SafeJWTAuthentication().authenticate(request)
         except InvalidToken:
             return False
         if not auth:

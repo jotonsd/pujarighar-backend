@@ -169,9 +169,9 @@ class CartSerializer(serializers.ModelSerializer):
 
 
 class AddToCartSerializer(serializers.Serializer):
-    product_id = serializers.UUIDField()
+    product_id = serializers.IntegerField()
     quantity   = serializers.DecimalField(max_digits=10, decimal_places=3, min_value=Decimal('0.001'))
-    variant_id = serializers.UUIDField(required=False, allow_null=True, default=None)
+    variant_id = serializers.IntegerField(required=False, allow_null=True, default=None)
     # Transitional bridge for callers still sending a plain color string
     # instead of variant_id (e.g. the AI chatbot) — see
     # Product.resolve_color_variant. The storefront now sends variant_id

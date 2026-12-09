@@ -68,7 +68,7 @@ def build_courier_tracking_url(consignment: CourierConsignment) -> str | None:
 
 class CourierConsignmentSerializer(serializers.ModelSerializer):
     order_number = serializers.CharField(source='order.order_number', read_only=True)
-    order_id = serializers.UUIDField(source='order.id', read_only=True)
+    order_id = serializers.IntegerField(source='order.id', read_only=True)
     provider_code = serializers.CharField(source='provider.code', read_only=True)
     provider_name = serializers.CharField(source='provider.name', read_only=True)
     events = CourierTrackingEventSerializer(many=True, read_only=True)

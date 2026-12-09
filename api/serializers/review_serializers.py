@@ -4,7 +4,7 @@ from api.models import Review
 
 class ReviewSerializer(serializers.ModelSerializer):
     user_name        = serializers.SerializerMethodField()
-    product_id       = serializers.UUIDField(source='product.id', read_only=True)
+    product_id       = serializers.IntegerField(source='product.id', read_only=True)
     product_name_bn  = serializers.CharField(source='product.name_bn', read_only=True)
     product_name_en  = serializers.CharField(source='product.name_en', read_only=True)
 
@@ -23,7 +23,7 @@ class ReviewSerializer(serializers.ModelSerializer):
 
 
 class ReviewCreateSerializer(serializers.Serializer):
-    product_id = serializers.UUIDField()
-    order_id   = serializers.UUIDField()
+    product_id = serializers.IntegerField()
+    order_id   = serializers.IntegerField()
     rating     = serializers.IntegerField(min_value=1, max_value=5)
     comment    = serializers.CharField(allow_blank=True, default='')

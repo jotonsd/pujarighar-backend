@@ -18,7 +18,7 @@ def _get_user(token: str):
         # synchronous DB query mid-coroutine, which Django's async-safety
         # guard rejects with SynchronousOnlyOperation.
         return User.objects.select_related('role').get(id=validated['user_id'])
-    except (TokenError, User.DoesNotExist, KeyError):
+    except (TokenError, User.DoesNotExist, KeyError, ValueError, TypeError):
         return AnonymousUser()
 
 

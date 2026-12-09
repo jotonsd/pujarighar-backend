@@ -524,7 +524,7 @@ class OrderTrackingSerializer(serializers.ModelSerializer):
 
 
 class AssignDeliverySerializer(serializers.Serializer):
-    delivery_person_id = serializers.UUIDField(required=False, allow_null=True)
+    delivery_person_id = serializers.IntegerField(required=False, allow_null=True)
     weight = serializers.DecimalField(max_digits=6, decimal_places=2, required=False, allow_null=True, default=None)
     note = serializers.CharField(required=False, allow_blank=True, default='')
 
@@ -545,7 +545,7 @@ class OrderCancelSerializer(serializers.Serializer):
 
 
 class PartialDeliverItemSerializer(serializers.Serializer):
-    item_id  = serializers.UUIDField()
+    item_id  = serializers.IntegerField()
     quantity = serializers.DecimalField(max_digits=10, decimal_places=3, min_value=Decimal('0.001'))
 
 
@@ -561,9 +561,9 @@ class PartialDeliverSerializer(serializers.Serializer):
 
 
 class AddOrderItemSerializer(serializers.Serializer):
-    product_id = serializers.UUIDField()
+    product_id = serializers.IntegerField()
     quantity   = serializers.DecimalField(max_digits=10, decimal_places=3, min_value=Decimal('0.001'))
-    variant_id = serializers.UUIDField(required=False, allow_null=True, default=None)
+    variant_id = serializers.IntegerField(required=False, allow_null=True, default=None)
 
     def validate_product_id(self, value):
         if not Product.objects.filter(id=value, is_active=True).exists():
@@ -575,14 +575,14 @@ class AddOrderItemSerializer(serializers.Serializer):
 
 
 class ExchangeReturnItemSerializer(serializers.Serializer):
-    item_id  = serializers.UUIDField()
+    item_id  = serializers.IntegerField()
     quantity = serializers.DecimalField(max_digits=10, decimal_places=3, min_value=Decimal('0.001'))
 
 
 class ExchangeReplacementItemSerializer(serializers.Serializer):
-    product_id = serializers.UUIDField()
+    product_id = serializers.IntegerField()
     quantity   = serializers.DecimalField(max_digits=10, decimal_places=3, min_value=Decimal('0.001'))
-    variant_id = serializers.UUIDField(required=False, allow_null=True, default=None)
+    variant_id = serializers.IntegerField(required=False, allow_null=True, default=None)
 
     def validate_product_id(self, value):
         if not Product.objects.filter(id=value, is_active=True).exists():

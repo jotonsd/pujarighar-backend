@@ -4,9 +4,9 @@ from api.models import Product
 
 
 class GuestCartItemSerializer(serializers.Serializer):
-    product_id = serializers.UUIDField()
+    product_id = serializers.IntegerField()
     quantity   = serializers.DecimalField(max_digits=10, decimal_places=3, min_value=Decimal('0.001'))
-    variant_id = serializers.UUIDField(required=False, allow_null=True, default=None)
+    variant_id = serializers.IntegerField(required=False, allow_null=True, default=None)
     # Transitional bridge for callers (e.g. the AI chatbot, older frontend
     # builds) still sending a plain color string instead of a variant_id —
     # see Product.resolve_color_variant.
