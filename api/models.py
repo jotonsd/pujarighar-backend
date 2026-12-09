@@ -106,7 +106,7 @@ class UserManager(BaseUserManager):
 
 
 class User(AbstractUser):
-    id                 = models.UUIDField(primary_key=True, default=uuid4, editable=False)
+    id                 = models.BigAutoField(primary_key=True)
     username           = None
     # Nullable — registration only requires one of email/phone, not both
     # (see RegisterSerializer). unique=True still holds across non-null
@@ -717,7 +717,11 @@ class StockMovement(models.Model):
     supplier       = models.ForeignKey('Supplier', null=True, blank=True, on_delete=models.SET_NULL)
     supplier_name  = models.CharField(max_length=200, blank=True)
     payment_method = models.CharField(max_length=10, choices=PAYMENT_METHODS, default='CASH')
-    reference_id   = models.UUIDField(null=True, blank=True)
+    # Generic reference to whatever created this movement — order id, a
+    # purchase's own journal entry id, etc. Not a real FK: the referenced
+    # model varies, and some of those PKs are UUID while others (post
+    # UUID->bigint migration) are bigint, so this has to stay a string.
+    reference_id   = models.CharField(max_length=40, null=True, blank=True)
     note_bn        = models.TextField(blank=True)
     note_en        = models.TextField(blank=True)
     created_by     = models.ForeignKey(User, on_delete=models.PROTECT)
@@ -1267,7 +1271,11 @@ class JournalEntry(models.Model):
         ('LOAN_INTEREST',    'সুদ পরিশোধ'),
         ('LOAN_PRINCIPAL',   'ঋণ পরিশোধ'),
     ])
-    reference_id   = models.UUIDField(null=True, blank=True)
+    # Generic reference to whatever this entry is about — order id, movement
+    # id, payment id, etc. depending on reference_type. Not a real FK: the
+    # referenced model varies and some of those PKs are UUID while others
+    # (post UUID->bigint migration) are bigint, so this has to stay a string.
+    reference_id   = models.CharField(max_length=40, null=True, blank=True)
     description_bn = models.TextField(blank=True)
     description_en = models.TextField(blank=True)
     created_by     = models.ForeignKey(User, on_delete=models.PROTECT)
@@ -1582,7 +1590,11 @@ class Notification(models.Model):
     body_en        = models.TextField(blank=True)
     is_read        = models.BooleanField(default=False)
     reference_type = models.CharField(max_length=30, blank=True)   # ORDER_CREATED, STATUS_CHANGED
-    reference_id   = models.UUIDField(null=True, blank=True)
+    # Generic reference to whatever this notification is about — order id,
+    # etc. Not a real FK: the referenced model varies and some of those PKs
+    # are UUID while others (post UUID->bigint migration) are bigint, so
+    # this has to stay a string.
+    reference_id   = models.CharField(max_length=40, null=True, blank=True)
     created_at     = models.DateTimeField(auto_now_add=True)
 
     class Meta:
