@@ -342,7 +342,7 @@ class OrderService:
             return order
 
         order.delivery_charge = new_charge
-        order.grand_total = order.subtotal + order.delivery_charge + order.tax_amount - order.cashback_used
+        order.grand_total = order.subtotal + order.delivery_charge + order.tax_amount - order.cashback_used + (order.gateway_charge_amount or Decimal('0'))
         order.save(update_fields=['delivery_charge', 'grand_total'])
         self._resync_order_item_journal(order)
         logger.info(f'Delivery charge recalculated for order {order.order_number}: ৳{new_charge} (weight={weight}kg, zone={zone})')
@@ -560,7 +560,7 @@ class OrderService:
         previous_total = order.grand_total
         order.delivery_charge = Decimal('0')
         order.delivery_charge_waived = True
-        order.grand_total = order.subtotal + order.tax_amount - order.cashback_used
+        order.grand_total = order.subtotal + order.tax_amount - order.cashback_used + (order.gateway_charge_amount or Decimal('0'))
         order.save(update_fields=['delivery_charge', 'delivery_charge_waived', 'grand_total'])
         self._resync_order_item_journal(order)
 
@@ -622,7 +622,7 @@ class OrderService:
         previous_total = order.grand_total
         order.delivery_charge = new_charge
         order.delivery_charge_waived = False
-        order.grand_total = order.subtotal + order.delivery_charge + order.tax_amount - order.cashback_used
+        order.grand_total = order.subtotal + order.delivery_charge + order.tax_amount - order.cashback_used + (order.gateway_charge_amount or Decimal('0'))
         order.save(update_fields=['delivery_charge', 'delivery_charge_waived', 'grand_total'])
         self._resync_order_item_journal(order)
 
@@ -687,7 +687,7 @@ class OrderService:
             return order
 
         order.delivery_charge = new_charge
-        order.grand_total = order.subtotal + order.delivery_charge + order.tax_amount - order.cashback_used
+        order.grand_total = order.subtotal + order.delivery_charge + order.tax_amount - order.cashback_used + (order.gateway_charge_amount or Decimal('0'))
         order.save(update_fields=['delivery_charge', 'grand_total'])
         self._resync_order_item_journal(order)
 
@@ -820,7 +820,7 @@ class OrderService:
         SalesOrderItem.objects.create(
             order=order, product=product,
             product_name_bn=product.name_bn, product_name_en=product.name_en,
-            original_unit_price=product.original_price,
+            original_unit_price=variant.original_price if variant else product.original_price,
             unit_price=unit_price,
             quantity=quantity,
             line_total=unit_price * quantity,
@@ -1479,7 +1479,7 @@ class OrderService:
 
         for p, v, q in resolved_replacements:
             p._channel = original_order.source
-        original_subtotal = sum((p.original_price * q for p, v, q in resolved_replacements), Decimal('0'))
+        original_subtotal = sum(((v.original_price if v else p.original_price) * q for p, v, q in resolved_replacements), Decimal('0'))
         subtotal          = sum(((v.effective_price if v else p.effective_price) * q for p, v, q in resolved_replacements), Decimal('0'))
         total_weight      = sum(((p.weight_kg or Decimal('0')) * q for p, v, q in resolved_replacements), Decimal('0'))
         # Real weight above (stored as estimated_weight_kg) vs. what
@@ -1533,7 +1533,7 @@ class OrderService:
             SalesOrderItem.objects.create(
                 order=new_order, product=product,
                 product_name_bn=product.name_bn, product_name_en=product.name_en,
-                original_unit_price=product.original_price, unit_price=unit_price,
+                original_unit_price=variant.original_price if variant else product.original_price, unit_price=unit_price,
                 quantity=qty, line_total=unit_price * qty,
                 variant=variant,
                 variant_label_bn=variant.label(True) if variant else '',

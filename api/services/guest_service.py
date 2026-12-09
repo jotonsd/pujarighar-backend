@@ -94,7 +94,7 @@ class GuestCheckoutService:
 
         order_number = generate_order_number()
 
-        original_subtotal = sum(i['product'].original_price * i['quantity'] for i in items)
+        original_subtotal = sum((i['variant'].original_price if i.get('variant') else i['product'].original_price) * i['quantity'] for i in items)
         subtotal          = sum((i['variant'].effective_price if i.get('variant') else i['product'].effective_price) * i['quantity'] for i in items)
 
         # Optional staff-applied order discount (POS only) — layered on top of
@@ -181,7 +181,7 @@ class GuestCheckoutService:
                 product              = item['product'],
                 product_name_bn      = item['product'].name_bn,
                 product_name_en      = item['product'].name_en,
-                original_unit_price  = item['product'].original_price,
+                original_unit_price  = variant.original_price if variant else item['product'].original_price,
                 unit_price           = unit_price,
                 quantity             = item['quantity'],
                 line_total           = unit_price * item['quantity'],
@@ -233,7 +233,7 @@ class GuestCheckoutService:
             item['product']._channel = source
             self._validate_stock(item['product'], item['quantity'], variant=item.get('variant'))
 
-        original_subtotal = sum(i['product'].original_price * i['quantity'] for i in items)
+        original_subtotal = sum((i['variant'].original_price if i.get('variant') else i['product'].original_price) * i['quantity'] for i in items)
         subtotal          = sum((i['variant'].effective_price if i.get('variant') else i['product'].effective_price) * i['quantity'] for i in items)
 
         # Promo codes are registered-customer only — see checkout() above.
@@ -268,7 +268,7 @@ class GuestCheckoutService:
                 'product_name_en':     item['product'].name_en,
                 'quantity':            str(item['quantity']),
                 'unit_price':          str(item['variant'].effective_price if item.get('variant') else item['product'].effective_price),
-                'original_unit_price': str(item['product'].original_price),
+                'original_unit_price': str(item['variant'].original_price if item.get('variant') else item['product'].original_price),
                 'line_total':          str((item['variant'].effective_price if item.get('variant') else item['product'].effective_price) * item['quantity']),
                 'variant_id':          str(item['variant'].id) if item.get('variant') else None,
                 'variant_label_bn':    item['variant'].label(True) if item.get('variant') else '',

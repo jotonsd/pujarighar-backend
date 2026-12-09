@@ -176,7 +176,7 @@ class CheckoutService:
                 product              = item.product,
                 product_name_bn      = item.product.name_bn,
                 product_name_en      = item.product.name_en,
-                original_unit_price  = item.product.original_price,
+                original_unit_price  = item.variant.original_price if item.variant_id else item.product.original_price,
                 unit_price           = unit_price,
                 quantity             = item.quantity,
                 line_total           = unit_price * item.quantity,
@@ -234,7 +234,7 @@ class CheckoutService:
                 'product_name_en':     item.product.name_en,
                 'quantity':            str(item.quantity),
                 'unit_price':          str(item.variant.effective_price if item.variant_id else item.product.effective_price),
-                'original_unit_price': str(item.product.original_price),
+                'original_unit_price': str(item.variant.original_price if item.variant_id else item.product.original_price),
                 'line_total':          str((item.variant.effective_price if item.variant_id else item.product.effective_price) * item.quantity),
                 'variant_id':          str(item.variant_id) if item.variant_id else None,
                 'variant_label_bn':    item.variant_label_bn,
@@ -308,7 +308,7 @@ class CheckoutService:
         given but isn't usable (see promo_service.validate_promo_code) —
         the caller should let that propagate as a checkout error rather
         than silently drop the code."""
-        original_subtotal = sum(i.product.original_price * i.quantity for i in items)
+        original_subtotal = sum((i.variant.original_price if i.variant_id else i.product.original_price) * i.quantity for i in items)
         subtotal          = sum((i.variant.effective_price if i.variant_id else i.product.effective_price) * i.quantity for i in items)
         product_discount  = original_subtotal - subtotal
 

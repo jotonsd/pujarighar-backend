@@ -615,9 +615,16 @@ class ProductVariant(BaseModel):
         return ', '.join(av.attribute_value.label(is_bn) for av in values)
 
     @property
+    def original_price(self) -> Decimal:
+        """This variant's own pre-discount price — what an order line
+        strikes through. Not Product.original_price, which for a
+        variant-priced product is the *cheapest* variant's price and so
+        would misstate (even invert) the discount on any other variant."""
+        return self.price_override if self.price_override is not None else self.product.unit_price
+
+    @property
     def effective_price(self) -> Decimal:
-        base = self.price_override if self.price_override is not None else self.product.unit_price
-        return apply_discount(base, self.product._active_discount())
+        return apply_discount(self.original_price, self.product._active_discount())
 
     @property
     def stock_on_hand(self) -> Decimal:
