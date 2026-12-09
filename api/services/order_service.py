@@ -27,6 +27,17 @@ _DHAKA_DISTRICTS = {'dhaka', 'ঢাকা'}
 logger = logging.getLogger(__name__)
 
 
+def order_pk_filter(pk):
+    """Old tracking/pay-qr/payment/order-detail links sent before the
+    UUID->bigint PK migration still carry the order's original UUID. New
+    links use the bigint id. Accept either: a pure-digit pk is the
+    current id, anything else is looked up against legacy_uuid
+    (populated at migration time)."""
+    if str(pk).isdigit():
+        return {'pk': pk}
+    return {'legacy_uuid': pk}
+
+
 def _staff_display(user: User) -> str:
     """Who-did-it display name for a staff action notification — prefers the
     profile's real name over the login email, same fallback order used
@@ -283,7 +294,7 @@ class OrderService:
         return SalesOrder.objects.select_related('manual_payment_proof').prefetch_related(
             'items__product__images__visual_value', 'items__product__visual_attribute_type',
             'items__variant__attribute_values__attribute_value', 'status_logs', 'delivery',
-        ).get(pk=pk)
+        ).get(**order_pk_filter(pk))
 
     def confirm(self, order: SalesOrder, user: User) -> SalesOrder:
         return self._transition(order, 'CONFIRMED', user)

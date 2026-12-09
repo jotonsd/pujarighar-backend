@@ -1,16 +1,26 @@
 from rest_framework_simplejwt.authentication import JWTAuthentication
-from rest_framework_simplejwt.exceptions import InvalidToken
+from rest_framework_simplejwt.exceptions import InvalidToken, TokenError
 
 
 class SafeJWTAuthentication(JWTAuthentication):
-    """JWTAuthentication, but treats a token whose `user_id` claim doesn't
-    match the current PK type (e.g. a UUID claim from before the
-    UUID->bigint migration, still sitting in an old session's stored
-    token) as just an invalid token (401) instead of letting Django's
-    ORM raise a raw ValueError/TypeError that surfaces as a 500."""
+    """JWTAuthentication, but any invalid/stale/expired bearer token is
+    treated as "no credentials provided" (request proceeds as anonymous)
+    instead of hard-failing the whole request with 401/500.
 
-    def get_user(self, validated_token):
+    This matters because every browser's token predating the UUID->bigint
+    PK migration now carries a `user_id` claim of the wrong type, and a
+    leftover token like that gets attached to requests against AllowAny
+    endpoints (login, chat, public catalog, etc.) too. DRF's default
+    behavior is that an authenticator raising on a bad token hard-fails
+    the request regardless of permission_classes, which blocks guests
+    from endpoints that never required login in the first place. Failing
+    open to anonymous here means a stale token degrades gracefully: an
+    AllowAny view still works, and an IsAuthenticated view still ends up
+    401'ing via the permission check instead, just with a generic
+    "not authenticated" reason rather than "invalid token"."""
+
+    def authenticate(self, request):
         try:
-            return super().get_user(validated_token)
-        except (ValueError, TypeError):
-            raise InvalidToken('Token contains an invalid user identifier')
+            return super().authenticate(request)
+        except (InvalidToken, TokenError, ValueError, TypeError):
+            return None

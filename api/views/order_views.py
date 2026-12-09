@@ -1,6 +1,7 @@
 import logging
 from decimal import Decimal
 from django.conf import settings as django_settings
+from django.core.exceptions import ValidationError
 from rest_framework.decorators import api_view, permission_classes
 from rest_framework.permissions import AllowAny, IsAuthenticated
 
@@ -15,7 +16,7 @@ from api.serializers.order_serializers import (
     AddOrderItemSerializer, PartialDeliverSerializer, CreateExchangeSerializer,
     build_order_activity, _mask_name, _mask_phone,
 )
-from api.services.order_service import OrderService
+from api.services.order_service import OrderService, order_pk_filter
 from api.services import mail_service
 from api.services.address_location_service import detect_district_thana
 from api.utils.response import ApiResponse, api_error
@@ -116,7 +117,7 @@ def get_order(request, pk):
         if role == 'DELIVERY' and (not hasattr(order, 'delivery') or order.delivery.delivery_person != request.user):
             return ApiResponse(message="Permission denied", errors="Forbidden", status_code=403)
         return ApiResponse(message="Order retrieved", data=SalesOrderSerializer(order, context={'request': request}).data)
-    except SalesOrder.DoesNotExist:
+    except (SalesOrder.DoesNotExist, ValueError, ValidationError):
         return ApiResponse(message="Order not found", errors="Not found", status_code=404)
 
 
@@ -126,9 +127,9 @@ def get_order_tracking(_request, pk):
     try:
         order = SalesOrder.objects.select_related('courier_consignment__provider').prefetch_related(
             'status_logs', 'delivery__delivery_person__profile'
-        ).get(pk=pk)
+        ).get(**order_pk_filter(pk))
         return ApiResponse(message="Tracking retrieved", data=OrderTrackingSerializer(order).data)
-    except SalesOrder.DoesNotExist:
+    except (SalesOrder.DoesNotExist, ValueError, ValidationError):
         return ApiResponse(message="Order not found", errors="Not found", status_code=404)
 
 
@@ -425,13 +426,13 @@ def send_payment_link(request, pk):
 @permission_classes([AllowAny])
 def get_order_payment_info(_request, pk):
     """Public lookup for the Bangla QR re-pay page — same trust model as
-    get_order_tracking (keyed by the order's own UUID, no auth). Mirrors
-    that endpoint's masking of customer name/phone (see _mask_name/
-    _mask_phone) rather than exposing it raw, since this is reachable
-    with just the order id."""
+    get_order_tracking (keyed by the order's id or legacy_uuid, no auth).
+    Mirrors that endpoint's masking of customer name/phone (see
+    _mask_name/_mask_phone) rather than exposing it raw, since this is
+    reachable with just the order id."""
     try:
-        order = SalesOrder.objects.select_related('manual_payment_proof').prefetch_related('items').get(pk=pk)
-    except SalesOrder.DoesNotExist:
+        order = SalesOrder.objects.select_related('manual_payment_proof').prefetch_related('items').get(**order_pk_filter(pk))
+    except (SalesOrder.DoesNotExist, ValueError, ValidationError):
         return ApiResponse(message='Order not found', errors='Not found', status_code=404)
     proof = getattr(order, 'manual_payment_proof', None)
     qr_method = PaymentMethod.objects.filter(code='MANUAL_QR').first()
@@ -475,8 +476,8 @@ def resubmit_manual_payment(request, pk):
     send_payment_link generates for this payment method. Re-queues the
     order for review exactly like the original checkout submission."""
     try:
-        order = SalesOrder.objects.select_related('manual_payment_proof').get(pk=pk)
-    except SalesOrder.DoesNotExist:
+        order = SalesOrder.objects.select_related('manual_payment_proof').get(**order_pk_filter(pk))
+    except (SalesOrder.DoesNotExist, ValueError, ValidationError):
         return ApiResponse(message='Order not found', errors='Not found', status_code=404)
     if order.payment_method != 'MANUAL_QR':
         return ApiResponse(message='Not a manual QR order', errors='Not a manual QR order', status_code=422)
