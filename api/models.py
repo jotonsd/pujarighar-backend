@@ -1567,7 +1567,7 @@ class CashbackTier(models.Model):
 # ─── Notifications ────────────────────────────────────────────────────────────
 
 class Notification(models.Model):
-    id             = models.UUIDField(primary_key=True, default=uuid4, editable=False)
+    id             = models.BigAutoField(primary_key=True)
     user           = models.ForeignKey(User, on_delete=models.CASCADE, related_name='notifications')
     title_bn       = models.CharField(max_length=200)
     title_en       = models.CharField(max_length=200)
@@ -1596,7 +1596,7 @@ class DeviceToken(models.Model):
     that account is actually the one signed in on that device. `token` is
     globally unique (not per-user) so re-registering the same device moves
     it to whichever account (or no account) is current."""
-    id         = models.UUIDField(primary_key=True, default=uuid4, editable=False)
+    id         = models.BigAutoField(primary_key=True)
     user       = models.ForeignKey(User, on_delete=models.CASCADE, related_name='device_tokens', null=True, blank=True)
     token      = models.CharField(max_length=255, unique=True)
     platform   = models.CharField(max_length=20, default='android')
@@ -1884,7 +1884,7 @@ class SmsLog(models.Model):
         ('SUCCESS', 'সফল'),
         ('FAILED',  'ব্যর্থ'),
     ]
-    id            = models.UUIDField(primary_key=True, default=uuid4, editable=False)
+    id            = models.BigAutoField(primary_key=True)
     order         = models.ForeignKey(SalesOrder, on_delete=models.SET_NULL, null=True, blank=True, related_name='sms_logs')
     phone         = models.CharField(max_length=20)
     message       = models.TextField()
@@ -1907,7 +1907,7 @@ class WhatsAppConversation(models.Model):
     since there's no frontend session on WhatsApp to carry that between
     messages. history mirrors support_chat_service.answer()'s expected shape
     exactly: [{'role': 'user'|'model', 'text': str}, ...]."""
-    id                    = models.UUIDField(primary_key=True, default=uuid4, editable=False)
+    id                    = models.BigAutoField(primary_key=True)
     wa_id                 = models.CharField(max_length=32, unique=True)
     history               = models.JSONField(default=list, blank=True)
     pending_order         = models.JSONField(null=True, blank=True)
@@ -1975,7 +1975,7 @@ class PromoEmail(BaseModel):
 # anonymous visitors still get personalized results.
 
 class ProductView(models.Model):
-    id         = models.UUIDField(primary_key=True, default=uuid4, editable=False)
+    id         = models.BigAutoField(primary_key=True)
     user       = models.ForeignKey(User, null=True, blank=True, on_delete=models.SET_NULL, related_name='product_views')
     guest_id   = models.CharField(max_length=64, blank=True)
     product    = models.ForeignKey(Product, on_delete=models.CASCADE, related_name='view_logs')
@@ -1989,7 +1989,7 @@ class ProductView(models.Model):
 
 
 class SearchLog(models.Model):
-    id         = models.UUIDField(primary_key=True, default=uuid4, editable=False)
+    id         = models.BigAutoField(primary_key=True)
     user       = models.ForeignKey(User, null=True, blank=True, on_delete=models.SET_NULL, related_name='search_logs')
     guest_id   = models.CharField(max_length=64, blank=True)
     query      = models.CharField(max_length=200)
@@ -2146,7 +2146,7 @@ class CourierConsignment(BaseModel):
 class CourierTrackingEvent(models.Model):
     SOURCE_CHOICES = [('WEBHOOK', 'Webhook'), ('POLL', 'Poll')]
 
-    id           = models.UUIDField(primary_key=True, default=uuid4, editable=False)
+    id           = models.BigAutoField(primary_key=True)
     consignment  = models.ForeignKey(CourierConsignment, on_delete=models.CASCADE, related_name='events')
     status       = models.CharField(max_length=50, blank=True, default='')
     message      = models.TextField(blank=True, default='')

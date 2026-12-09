@@ -30,6 +30,9 @@ media/
 # Secrets (service account keys, etc.) — never committed
 secrets/
 
+# Local pg_dump backups (may contain customer data) — never committed
+db_backups/
+
 # Testing
 .pytest_cache/
 .coverage
