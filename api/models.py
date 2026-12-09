@@ -915,7 +915,12 @@ ALLOWED_TRANSITIONS = {
 
 class SalesOrder(BaseModel):
     id                   = models.BigAutoField(primary_key=True)
-    legacy_uuid          = models.UUIDField(null=True, blank=True, unique=True, editable=False)
+    # Opaque public-facing identifier — exposed as `id` by SalesOrderSerializer
+    # instead of the real bigint pk, so a tracking/pay-qr/order-detail link
+    # can't be enumerated by guessing nearby sequential numbers. Named
+    # legacy_uuid because it started as a backfill of the pre-migration PK
+    # for old links; now every order (old and new) gets one via this default.
+    legacy_uuid          = models.UUIDField(default=uuid4, unique=True, editable=False)
     order_number        = models.CharField(max_length=30, unique=True)
     customer            = models.ForeignKey(User, null=True, blank=True, on_delete=models.PROTECT, related_name='orders')
     # The staff member who rang up a POS sale — distinct from `customer`

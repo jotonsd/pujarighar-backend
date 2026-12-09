@@ -157,6 +157,11 @@ class DeliveryAssignmentSerializer(serializers.ModelSerializer):
 
 
 class SalesOrderSerializer(serializers.ModelSerializer):
+    # Exposed as the public id instead of the real bigint pk, so order
+    # detail/tracking/pay-qr links can't be enumerated by guessing nearby
+    # sequential numbers — every pk-keyed order endpoint accepts this value
+    # interchangeably with the bigint id (see order_pk_filter).
+    id                  = serializers.UUIDField(source='legacy_uuid', read_only=True)
     items               = SalesOrderItemSerializer(many=True, read_only=True)
     delivery            = DeliveryAssignmentSerializer(read_only=True)
     customer_email      = serializers.EmailField(source='customer.email', read_only=True)
@@ -294,7 +299,7 @@ class SalesOrderSerializer(serializers.ModelSerializer):
     def get_exchanges(self, obj):
         return [
             {
-                'id': str(ex.id), 'new_order_id': str(ex.new_order_id),
+                'id': str(ex.id), 'new_order_id': str(ex.new_order.legacy_uuid),
                 'new_order_number': ex.new_order.order_number,
                 'returned_value': str(ex.returned_value), 'created_at': ex.created_at.isoformat(),
             }
@@ -304,7 +309,7 @@ class SalesOrderSerializer(serializers.ModelSerializer):
     def get_exchanged_from(self, obj):
         if not obj.exchanged_from_id:
             return None
-        return {'id': str(obj.exchanged_from_id), 'order_number': obj.exchanged_from.order_number}
+        return {'id': str(obj.exchanged_from.legacy_uuid), 'order_number': obj.exchanged_from.order_number}
 
 
 STATUS_LABELS_BN = {
@@ -457,11 +462,13 @@ class OrderTrackingSerializer(serializers.ModelSerializer):
         # Public-safe — same sensitivity as order_number/id already exposed
         # here, just for the replacement order instead of this one, so a
         # customer whose order shows "Exchanged" has somewhere to click
-        # through to for the replacement's own tracking.
+        # through to for the replacement's own tracking. Must be the
+        # opaque legacy_uuid, not the bigint pk — this id ends up in a
+        # public, clickable tracking link.
         ex = obj.exchanges.select_related('new_order').first()
         if not ex:
             return None
-        return {'id': str(ex.new_order_id), 'order_number': ex.new_order.order_number}
+        return {'id': str(ex.new_order.legacy_uuid), 'order_number': ex.new_order.order_number}
 
     def get_is_courier(self, obj):
         # NOT the same as courier_tracking_url being non-null — Steadfast

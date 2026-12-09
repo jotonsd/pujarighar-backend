@@ -352,7 +352,7 @@ def send_order_confirmed(order):
         return
     is_bn = _customer_lang(order) == 'bn'
     locale = 'bn' if is_bn else 'en'
-    tracking_url = get_short_url(f'{settings.FRONTEND_URL}/{locale}/orders/{order.id}/tracking')
+    tracking_url = get_short_url(f'{settings.FRONTEND_URL}/{locale}/orders/{order.legacy_uuid}/tracking')
     name = (order.shipping_name_bn if is_bn else order.shipping_name_en) \
         or order.shipping_name_bn or order.shipping_name_en or ''
 
