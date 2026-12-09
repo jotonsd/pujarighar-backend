@@ -56,6 +56,7 @@ class Permission(BaseModel):
         ('create', 'Create'),
         ('edit',   'Edit'),
     ]
+    id       = models.BigAutoField(primary_key=True)
     module   = models.CharField(max_length=50)
     action   = models.CharField(max_length=10, choices=ACTIONS)
     label_bn = models.CharField(max_length=100)
@@ -73,6 +74,7 @@ class Role(BaseModel):
     """Admin-creatable staff role. The 4 seeded system roles (code set, is_system=True)
     replace the old fixed ROLE_CHOICES enum; ADMIN bypasses the permissions M2M entirely
     (see api/permissions.py has_permission()) and is never editable."""
+    id          = models.BigAutoField(primary_key=True)
     name_bn     = models.CharField(max_length=100)
     name_en     = models.CharField(max_length=100)
     code        = models.CharField(max_length=20, null=True, blank=True, unique=True)
@@ -189,6 +191,7 @@ class Profile(models.Model):
 # ─── Products ─────────────────────────────────────────────────────────────────
 
 class Category(BaseModel):
+    id        = models.BigAutoField(primary_key=True)
     name_bn   = models.CharField(max_length=200)
     name_en   = models.CharField(max_length=200)
     slug      = models.SlugField(unique=True)
@@ -213,6 +216,7 @@ class Category(BaseModel):
 
 
 class Brand(BaseModel):
+    id        = models.BigAutoField(primary_key=True)
     name_bn   = models.CharField(max_length=200)
     name_en   = models.CharField(max_length=200)
     slug      = models.SlugField(unique=True)
@@ -1228,7 +1232,7 @@ ACCOUNT_TYPES = [
 
 
 class Account(models.Model):
-    id           = models.UUIDField(primary_key=True, default=uuid4, editable=False)
+    id           = models.BigAutoField(primary_key=True)
     code         = models.CharField(max_length=10, unique=True)
     name_bn      = models.CharField(max_length=200)
     name_en      = models.CharField(max_length=200)
@@ -1443,7 +1447,7 @@ class Discount(models.Model):
         ('BOTH',       'অ্যাপ ও ওয়েবসাইট উভয়ই'),
     ]
 
-    id             = models.UUIDField(primary_key=True, default=uuid4, editable=False)
+    id             = models.BigAutoField(primary_key=True)
     product        = models.ForeignKey(Product, on_delete=models.CASCADE, related_name='discounts')
     discount_type  = models.CharField(max_length=12, choices=TYPES)
     # Not required — a free_delivery-only promotion (no price cut at all)
