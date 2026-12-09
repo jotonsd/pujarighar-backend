@@ -1,6 +1,7 @@
 import logging
 from decimal import Decimal
 from urllib.parse import urlparse, parse_qs
+from uuid import UUID
 from rest_framework import status
 from rest_framework.decorators import api_view, permission_classes
 from rest_framework.permissions import AllowAny, IsAuthenticated
@@ -237,9 +238,11 @@ def _resolve_qr_code(raw: str) -> tuple[Product, int | None]:
     code = _extract_qr_code(raw.strip())
     try:
         if code.startswith(_QR_VARIANT_PREFIX):
-            variant = ProductVariant.objects.select_related('product').get(
-                id=code[len(_QR_VARIANT_PREFIX):],
-            )
+            variant_key = code[len(_QR_VARIANT_PREFIX):].strip()
+            # Stickers printed before the UUID->bigint migration carry the
+            # variant's old UUID — looked up via legacy_uuid instead of id.
+            lookup = {'id': variant_key} if variant_key.isdigit() else {'legacy_uuid': UUID(variant_key)}
+            variant = ProductVariant.objects.select_related('product').get(**lookup)
             return variant.product, variant.id
         elif code.startswith(_QR_SKU_PREFIX):
             return Product.objects.get(sku=code[len(_QR_SKU_PREFIX):]), None

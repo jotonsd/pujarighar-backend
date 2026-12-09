@@ -586,6 +586,13 @@ class ProductVariant(BaseModel):
     # See Product.qr_printed_count — same purpose, tracked per variant since
     # each variant gets its own QR sticker and its own stock count.
     qr_printed_count = models.PositiveIntegerField(default=0)
+    # The variant's pre-bigint-migration UUID primary key (migration 0148
+    # dropped it outright). Variant QR stickers printed before that encode
+    # `PG-VARIANT:<this uuid>`, so it's kept purely so those already-labelled
+    # products still scan. Filled from a pre-migration backup by the
+    # `backfill_variant_legacy_uuid` command; null for variants created
+    # after the migration (their stickers use the bigint id).
+    legacy_uuid      = models.UUIDField(null=True, blank=True, unique=True, editable=False)
 
     class Meta:
         # `id` is a tiebreaker, not the real sort key — variants created in
