@@ -248,6 +248,7 @@ PRODUCT_BADGES = ['new', 'trendy', 'flash_sale']
 
 
 class Product(BaseModel):
+    id             = models.BigAutoField(primary_key=True)
     name_bn        = models.CharField(max_length=300)
     name_en        = models.CharField(max_length=300)
     slug           = models.SlugField(max_length=320, unique=True, null=True, blank=True)
@@ -577,6 +578,7 @@ class ProductVariant(BaseModel):
     whatever ProductVariantValue rows exist for it, so a product can vary
     by Color+Size, or Weight alone, or any combination, with no schema
     change between those cases."""
+    id             = models.BigAutoField(primary_key=True)
     product        = models.ForeignKey(Product, on_delete=models.CASCADE, related_name='variants')
     sku_suffix     = models.CharField(max_length=20, blank=True, default='')
     price_override = models.DecimalField(max_digits=12, decimal_places=2, null=True, blank=True)
@@ -623,7 +625,7 @@ class ProductVariant(BaseModel):
 class ProductVariantValue(models.Model):
     """Join row: this variant's value for one attribute type. A variant
     with Color+Size has two of these; a weight-only variant has one."""
-    id              = models.UUIDField(primary_key=True, default=uuid4, editable=False)
+    id              = models.BigAutoField(primary_key=True)
     variant         = models.ForeignKey(ProductVariant, on_delete=models.CASCADE, related_name='attribute_values')
     attribute_value = models.ForeignKey(VariantAttributeValue, on_delete=models.PROTECT)
 
@@ -632,6 +634,7 @@ class ProductVariantValue(models.Model):
 
 
 class ProductImage(BaseModel):
+    id      = models.BigAutoField(primary_key=True)
     product = models.ForeignKey(Product, on_delete=models.CASCADE, related_name='images')
     image   = models.ImageField(upload_to='products/')
     alt_bn  = models.CharField(max_length=200, blank=True)
@@ -660,7 +663,7 @@ class ProductImage(BaseModel):
 
 
 class ProductPackageItem(models.Model):
-    id        = models.UUIDField(primary_key=True, default=uuid4, editable=False)
+    id        = models.BigAutoField(primary_key=True)
     package   = models.ForeignKey(Product, on_delete=models.CASCADE, related_name='package_items')
     component = models.ForeignKey(Product, on_delete=models.PROTECT, related_name='used_in_packages')
     quantity  = models.DecimalField(max_digits=10, decimal_places=3)
@@ -698,7 +701,7 @@ class StockMovement(models.Model):
         ('CREDIT', 'বাকিতে'),
     ]
 
-    id             = models.UUIDField(primary_key=True, default=uuid4, editable=False)
+    id             = models.BigAutoField(primary_key=True)
     product        = models.ForeignKey(Product, on_delete=models.PROTECT, related_name='stock_movements')
     # Set only for variant-bearing products — this movement is against one
     # specific combination (e.g. Red/M), not the product's combined total.
