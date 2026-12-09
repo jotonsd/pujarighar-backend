@@ -3,7 +3,6 @@ import logging
 from collections import defaultdict
 from datetime import timedelta
 from decimal import Decimal
-from uuid import UUID
 from django.db import transaction
 from django.db.models import Avg, Case, Count, DecimalField, Exists, ExpressionWrapper, F, FloatField, IntegerField, Q, Subquery, OuterRef, Sum, Value, When
 from django.db.models.functions import Coalesce, Greatest
@@ -201,15 +200,15 @@ class ProductService:
             qs = qs.filter(is_active=True)
         if category:
             tokens = [c.strip() for c in category.split(',') if c.strip()]
-            # Accepts either category UUIDs (admin product list still filters
-            # this way) or slugs (the public storefront links to categories
-            # by slug for readable/shareable URLs) in the same param.
+            # Accepts either numeric category ids (admin product list filters
+            # this way — Category.id is a BigAutoField) or slugs (the public
+            # storefront links to categories by slug for readable/shareable
+            # URLs) in the same param.
             ids, slugs = [], []
             for token in tokens:
-                try:
-                    UUID(token)
-                    ids.append(token)
-                except ValueError:
+                if token.isdigit():
+                    ids.append(int(token))
+                else:
                     slugs.append(token)
             if ids or slugs:
                 cond = Q()
