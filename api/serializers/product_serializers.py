@@ -280,7 +280,7 @@ class ProductSerializer(serializers.ModelSerializer):
         # `variants` this particular listing row/card represents. None for
         # every other caller (admin Product List, POS, product detail page).
         variant = getattr(obj, '_listing_variant', None)
-        return str(variant.id) if variant else None
+        return variant.id if variant else None
     visual_attribute_type_code = serializers.CharField(source='visual_attribute_type.code', read_only=True, default=None)
     category_name_bn     = serializers.CharField(source='category.name_bn', read_only=True)
     category_name_en     = serializers.CharField(source='category.name_en', read_only=True)

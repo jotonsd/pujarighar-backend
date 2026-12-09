@@ -7,6 +7,9 @@ class ReviewSerializer(serializers.ModelSerializer):
     product_id       = serializers.IntegerField(source='product.id', read_only=True)
     product_name_bn  = serializers.CharField(source='product.name_bn', read_only=True)
     product_name_en  = serializers.CharField(source='product.name_en', read_only=True)
+    # legacy_uuid, not the bigint pk — stays consistent with every other
+    # public-facing order reference.
+    order            = serializers.UUIDField(source='order.legacy_uuid', read_only=True)
 
     def get_user_name(self, obj):
         p = getattr(obj.user, 'profile', None)

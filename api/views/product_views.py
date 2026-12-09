@@ -229,7 +229,7 @@ class _QrResolveError(Exception):
         self.message_en = message_en
 
 
-def _resolve_qr_code(raw: str) -> tuple[Product, str | None]:
+def _resolve_qr_code(raw: str) -> tuple[Product, int | None]:
     """Shared by the staff-only `scan_product` (full product payload, for
     POS) and the public `resolve_qr_code` (bare IDs only, for the website's
     external-scan redirect page) — same parsing, same lookup, different
@@ -240,7 +240,7 @@ def _resolve_qr_code(raw: str) -> tuple[Product, str | None]:
             variant = ProductVariant.objects.select_related('product').get(
                 id=code[len(_QR_VARIANT_PREFIX):],
             )
-            return variant.product, str(variant.id)
+            return variant.product, variant.id
         elif code.startswith(_QR_SKU_PREFIX):
             return Product.objects.get(sku=code[len(_QR_SKU_PREFIX):]), None
         else:
@@ -291,7 +291,7 @@ def resolve_qr_code(request):
         )
     return ApiResponse(
         message="Product resolved",
-        data={'product_id': str(product.id), 'variant_id': variant_id},
+        data={'product_id': product.id, 'variant_id': variant_id},
     )
 
 
@@ -403,7 +403,7 @@ def bulk_delete_products(request):
         except ProtectedError as e:
             reason_bn, reason_en = _delete_reason(e)
             skipped.append({
-                'id': str(product.id),
+                'id': product.id,
                 'name': name,
                 'reason_bn': reason_bn,
                 'reason_en': reason_en,

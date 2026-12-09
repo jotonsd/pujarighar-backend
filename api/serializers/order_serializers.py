@@ -366,7 +366,7 @@ def _user_display(user) -> dict | None:
     profile = getattr(user, 'profile', None)
     name = (profile.full_name_bn or profile.full_name_en) if profile else ''
     return {
-        'id':        str(user.id),
+        'id':        user.id,
         'name':      name or user.email or user.phone or '',
         'email':     user.email,
         'role_bn':   user.role.name_bn if user.role else '',
