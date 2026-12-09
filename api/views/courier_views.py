@@ -5,8 +5,10 @@ from decimal import Decimal
 from rest_framework.decorators import api_view, authentication_classes, permission_classes
 from rest_framework.permissions import AllowAny, IsAuthenticated
 
+from django.core.exceptions import ValidationError
 from api.models import CourierConsignment, CourierProvider, CourierReturnRequest, SalesOrder
 from api.permissions import has_permission, has_any_permission
+from api.services.order_service import order_pk_filter
 from api.serializers.courier_serializers import (
     CourierConsignmentSerializer, CourierProviderSerializer, CourierReturnRequestSerializer,
 )
@@ -205,8 +207,8 @@ def provider_police_stations(request, pk):
 @permission_classes([IsAuthenticated, has_any_permission(('courier', 'edit'), ('orders', 'edit'))])
 def send_to_courier(request, pk):
     try:
-        order = SalesOrder.objects.get(pk=pk)
-    except SalesOrder.DoesNotExist:
+        order = SalesOrder.objects.get(**order_pk_filter(pk))
+    except (SalesOrder.DoesNotExist, ValueError, ValidationError):
         return ApiResponse(message='Order not found', errors='Not found', status_code=404)
     try:
         consignment = _svc.send_order(order, request.data.get('provider_id'), request.user, request.data.get('weight'), request.data.get('note'))
@@ -220,9 +222,9 @@ def send_to_courier(request, pk):
 @permission_classes([IsAuthenticated, has_permission('courier', 'view')])
 def courier_status(request, pk):
     try:
-        order = SalesOrder.objects.get(pk=pk)
+        order = SalesOrder.objects.get(**order_pk_filter(pk))
         consignment = order.courier_consignment
-    except (SalesOrder.DoesNotExist, CourierConsignment.DoesNotExist):
+    except (SalesOrder.DoesNotExist, CourierConsignment.DoesNotExist, ValueError, ValidationError):
         return ApiResponse(message='Consignment not found', errors='Not found', status_code=404)
     try:
         updated = _svc.refresh_status(consignment)

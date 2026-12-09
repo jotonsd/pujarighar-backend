@@ -154,7 +154,7 @@ def track_by_order_number(request):
             shipping_phone=phone,
         )
         return ApiResponse(message="Order found", data=OrderTrackingSerializer(order).data)
-    except SalesOrder.DoesNotExist:
+    except (SalesOrder.DoesNotExist, ValueError, ValidationError):
         return ApiResponse(message="Order not found", errors="Not found", status_code=404)
 
 
@@ -162,7 +162,7 @@ def track_by_order_number(request):
 @permission_classes([IsAuthenticated])
 def get_order_status_log(request, pk):
     try:
-        order = SalesOrder.objects.prefetch_related('delivery').get(pk=pk)
+        order = SalesOrder.objects.prefetch_related('delivery').get(**order_pk_filter(pk))
         role  = request.user.role.code
         if role == 'CUSTOMER' and order.customer != request.user:
             return ApiResponse(message="Permission denied", errors="Forbidden", status_code=403)
@@ -173,7 +173,7 @@ def get_order_status_log(request, pk):
             pass
         logs = OrderStatusLog.objects.filter(order=order).order_by('changed_at')
         return ApiResponse(message="Status log retrieved", data=OrderStatusLogSerializer(logs, many=True).data)
-    except SalesOrder.DoesNotExist:
+    except (SalesOrder.DoesNotExist, ValueError, ValidationError):
         return ApiResponse(message="Order not found", errors="Not found", status_code=404)
 
 
@@ -190,9 +190,9 @@ def get_order_activity(request, pk):
     try:
         order = SalesOrder.objects.select_related('created_by__profile', 'created_by__role', 'courier_consignment__provider', 'courier_consignment__created_by__profile', 'courier_consignment__created_by__role').prefetch_related(
             'status_logs__changed_by__profile', 'status_logs__changed_by__role',
-        ).get(pk=pk)
+        ).get(**order_pk_filter(pk))
         return ApiResponse(message="Activity retrieved", data=build_order_activity(order))
-    except SalesOrder.DoesNotExist:
+    except (SalesOrder.DoesNotExist, ValueError, ValidationError):
         return ApiResponse(message="Order not found", errors="Not found", status_code=404)
 
 
@@ -204,7 +204,7 @@ def confirm_order(request, pk):
         confirmed = _svc.confirm(order, request.user)
         mail_service.send_order_confirmed(confirmed)
         return ApiResponse(message="Order confirmed", data=SalesOrderSerializer(confirmed, context={'request': request}).data)
-    except SalesOrder.DoesNotExist:
+    except (SalesOrder.DoesNotExist, ValueError, ValidationError):
         return ApiResponse(message="Order not found", errors="Not found", status_code=404)
     except Exception as e:
         return api_error(e)
@@ -216,7 +216,7 @@ def pack_order(request, pk):
     try:
         order = _svc.get_order(pk)
         return ApiResponse(message="Order packed", data=SalesOrderSerializer(_svc.pack(order, request.user), context={'request': request}).data)
-    except SalesOrder.DoesNotExist:
+    except (SalesOrder.DoesNotExist, ValueError, ValidationError):
         return ApiResponse(message="Order not found", errors="Not found", status_code=404)
     except Exception as e:
         return api_error(e)
@@ -227,7 +227,7 @@ def pack_order(request, pk):
 def assign_delivery(request, pk):
     try:
         order = _svc.get_order(pk)
-    except SalesOrder.DoesNotExist:
+    except (SalesOrder.DoesNotExist, ValueError, ValidationError):
         return ApiResponse(message="Order not found", errors="Not found", status_code=404)
     serializer = AssignDeliverySerializer(data=request.data)
     if not serializer.is_valid():
@@ -251,7 +251,7 @@ def pick_up_order(request, pk):
         if request.user.role.code == 'DELIVERY' and (not hasattr(order, 'delivery') or order.delivery.delivery_person != request.user):
             return ApiResponse(message="Permission denied", errors="Forbidden", status_code=403)
         return ApiResponse(message="Order marked as picked up", data=SalesOrderSerializer(_svc.pick_up(order, request.user), context={'request': request}).data)
-    except SalesOrder.DoesNotExist:
+    except (SalesOrder.DoesNotExist, ValueError, ValidationError):
         return ApiResponse(message="Order not found", errors="Not found", status_code=404)
     except Exception as e:
         return api_error(e)
@@ -266,7 +266,7 @@ def dispatch_order(request, pk):
         if request.user.role.code == 'DELIVERY' and (not hasattr(order, 'delivery') or order.delivery.delivery_person != request.user):
             return ApiResponse(message="Permission denied", errors="Forbidden", status_code=403)
         return ApiResponse(message="Order dispatched", data=SalesOrderSerializer(_svc.dispatch(order, request.user), context={'request': request}).data)
-    except SalesOrder.DoesNotExist:
+    except (SalesOrder.DoesNotExist, ValueError, ValidationError):
         return ApiResponse(message="Order not found", errors="Not found", status_code=404)
     except Exception as e:
         return api_error(e)
@@ -282,7 +282,7 @@ def deliver_order(request, pk):
         delivered = _svc.deliver(order, request.user)
         mail_service.send_order_delivered(delivered)
         return ApiResponse(message="Order delivered", data=SalesOrderSerializer(delivered, context={'request': request}).data)
-    except SalesOrder.DoesNotExist:
+    except (SalesOrder.DoesNotExist, ValueError, ValidationError):
         return ApiResponse(message="Order not found", errors="Not found", status_code=404)
     except Exception as e:
         return api_error(e)
@@ -295,7 +295,7 @@ def partial_deliver_order(request, pk):
         order = _svc.get_order(pk)
         if request.user.role.code == 'DELIVERY' and (not hasattr(order, 'delivery') or order.delivery.delivery_person != request.user):
             return ApiResponse(message="Permission denied", errors="Forbidden", status_code=403)
-    except SalesOrder.DoesNotExist:
+    except (SalesOrder.DoesNotExist, ValueError, ValidationError):
         return ApiResponse(message="Order not found", errors="Not found", status_code=404)
 
     serializer = PartialDeliverSerializer(data=request.data)
@@ -331,7 +331,7 @@ def return_order(request, pk):
             message="Order returned",
             data=SalesOrderSerializer(returned, context={'request': request}).data,
         )
-    except SalesOrder.DoesNotExist:
+    except (SalesOrder.DoesNotExist, ValueError, ValidationError):
         return ApiResponse(message="Order not found", errors="Not found", status_code=404)
     except Exception as e:
         return api_error(e)
@@ -342,7 +342,7 @@ def return_order(request, pk):
 def mark_cod_paid(request, pk):
     try:
         order = _svc.get_order(pk)
-    except SalesOrder.DoesNotExist:
+    except (SalesOrder.DoesNotExist, ValueError, ValidationError):
         return ApiResponse(message='Order not found', errors='Not found', status_code=404)
     try:
         updated = _svc.mark_cod_paid(order, request.user)
@@ -357,7 +357,7 @@ def mark_cod_paid(request, pk):
 def verify_manual_payment(request, pk):
     try:
         order = _svc.get_order(pk)
-    except SalesOrder.DoesNotExist:
+    except (SalesOrder.DoesNotExist, ValueError, ValidationError):
         return ApiResponse(message='Order not found', errors='Not found', status_code=404)
     try:
         updated = _svc.verify_manual_payment(order, request.user)
@@ -373,7 +373,7 @@ def verify_manual_payment(request, pk):
 def reject_manual_payment(request, pk):
     try:
         order = _svc.get_order(pk)
-    except SalesOrder.DoesNotExist:
+    except (SalesOrder.DoesNotExist, ValueError, ValidationError):
         return ApiResponse(message='Order not found', errors='Not found', status_code=404)
     try:
         updated = _svc.reject_manual_payment(order, request.user, request.data.get('note', ''))
@@ -388,7 +388,7 @@ def reject_manual_payment(request, pk):
 def send_payment_link(request, pk):
     try:
         order = _svc.get_order(pk)
-    except SalesOrder.DoesNotExist:
+    except (SalesOrder.DoesNotExist, ValueError, ValidationError):
         return ApiResponse(message='Order not found', errors='Not found', status_code=404)
     if order.payment_status == 'PAID':
         return ApiResponse(message='Order already paid', errors='Order already paid', status_code=422)
@@ -526,7 +526,7 @@ def resubmit_manual_payment(request, pk):
 def apply_discount(request, pk):
     try:
         order = _svc.get_order(pk)
-    except SalesOrder.DoesNotExist:
+    except (SalesOrder.DoesNotExist, ValueError, ValidationError):
         return ApiResponse(message='Order not found', errors='Not found', status_code=404)
     try:
         updated = _svc.apply_discount(
@@ -546,7 +546,7 @@ def apply_discount(request, pk):
 def waive_delivery_charge(request, pk):
     try:
         order = _svc.get_order(pk)
-    except SalesOrder.DoesNotExist:
+    except (SalesOrder.DoesNotExist, ValueError, ValidationError):
         return ApiResponse(message='Order not found', errors='Not found', status_code=404)
     try:
         updated = _svc.waive_delivery_charge(order, request.user)
@@ -561,7 +561,7 @@ def waive_delivery_charge(request, pk):
 def restore_delivery_charge(request, pk):
     try:
         order = _svc.get_order(pk)
-    except SalesOrder.DoesNotExist:
+    except (SalesOrder.DoesNotExist, ValueError, ValidationError):
         return ApiResponse(message='Order not found', errors='Not found', status_code=404)
     try:
         updated = _svc.restore_delivery_charge(order, request.user)
@@ -576,7 +576,7 @@ def restore_delivery_charge(request, pk):
 def change_delivery_zone(request, pk):
     try:
         order = _svc.get_order(pk)
-    except SalesOrder.DoesNotExist:
+    except (SalesOrder.DoesNotExist, ValueError, ValidationError):
         return ApiResponse(message='Order not found', errors='Not found', status_code=404)
     try:
         updated = _svc.change_delivery_zone(order, request.data.get('zone', ''), request.user)
@@ -591,7 +591,7 @@ def change_delivery_zone(request, pk):
 def create_exchange(request, pk):
     try:
         order = _svc.get_order(pk)
-    except SalesOrder.DoesNotExist:
+    except (SalesOrder.DoesNotExist, ValueError, ValidationError):
         return ApiResponse(message='Order not found', errors='Not found', status_code=404)
 
     serializer = CreateExchangeSerializer(data=request.data)
@@ -627,7 +627,7 @@ def create_exchange(request, pk):
 def cancel_order(request, pk):
     try:
         order = _svc.get_order(pk)
-    except SalesOrder.DoesNotExist:
+    except (SalesOrder.DoesNotExist, ValueError, ValidationError):
         return ApiResponse(message="Order not found", errors="Not found", status_code=404)
 
     role = request.user.role.code
@@ -664,7 +664,7 @@ def pay_order(request, pk):
     defer here since the order already exists)."""
     try:
         order = _svc.get_order(pk)
-    except SalesOrder.DoesNotExist:
+    except (SalesOrder.DoesNotExist, ValueError, ValidationError):
         return ApiResponse(message="Order not found", errors="Not found", status_code=404)
 
     if order.is_guest or order.customer != request.user:
@@ -702,8 +702,8 @@ _SHIPPING_EDITABLE_STATUSES = ('PENDING', 'CONFIRMED', 'PACKED', 'ASSIGNED')
 @permission_classes([IsAuthenticated, has_permission('orders', 'edit')])
 def update_shipping(request, pk):
     try:
-        order = SalesOrder.objects.get(pk=pk)
-    except SalesOrder.DoesNotExist:
+        order = SalesOrder.objects.get(**order_pk_filter(pk))
+    except (SalesOrder.DoesNotExist, ValueError, ValidationError):
         return ApiResponse(message='Order not found', errors='Not found', status_code=404)
 
     if order.status not in _SHIPPING_EDITABLE_STATUSES:
@@ -737,8 +737,8 @@ def detect_shipping_location(request, pk):
     of asking the admin to type these in free-hand or pick from some
     separate location list."""
     try:
-        order = SalesOrder.objects.get(pk=pk)
-    except SalesOrder.DoesNotExist:
+        order = SalesOrder.objects.get(**order_pk_filter(pk))
+    except (SalesOrder.DoesNotExist, ValueError, ValidationError):
         return ApiResponse(message='Order not found', errors='Not found', status_code=404)
 
     address = order.shipping_address_bn or order.shipping_address_en
@@ -758,7 +758,7 @@ def detect_shipping_location(request, pk):
 def add_order_item(request, pk):
     try:
         order = _svc.get_order(pk)
-    except SalesOrder.DoesNotExist:
+    except (SalesOrder.DoesNotExist, ValueError, ValidationError):
         return ApiResponse(message='Order not found', errors='Not found', status_code=404)
 
     serializer = AddOrderItemSerializer(data=request.data)
@@ -781,7 +781,7 @@ def add_order_item(request, pk):
 def update_order_item(request, pk, item_id):
     try:
         order = _svc.get_order(pk)
-    except SalesOrder.DoesNotExist:
+    except (SalesOrder.DoesNotExist, ValueError, ValidationError):
         return ApiResponse(message='Order not found', errors='Not found', status_code=404)
     try:
         item = order.items.select_related('product').get(pk=item_id)
@@ -823,7 +823,7 @@ def update_order_item(request, pk, item_id):
 def delete_order_item(request, pk, item_id):
     try:
         order = _svc.get_order(pk)
-    except SalesOrder.DoesNotExist:
+    except (SalesOrder.DoesNotExist, ValueError, ValidationError):
         return ApiResponse(message='Order not found', errors='Not found', status_code=404)
     try:
         item = order.items.select_related('product').get(pk=item_id)

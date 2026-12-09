@@ -13,8 +13,10 @@ from rest_framework.permissions import IsAuthenticated
 from weasyprint import HTML as WeasyHTML
 from weasyprint.fonts import FontConfiguration
 
+from django.core.exceptions import ValidationError
 from api.models import SalesOrder, SiteSetting
 from api.permissions import has_permission
+from api.services.order_service import order_pk_filter
 from api.utils.response import ApiResponse
 
 logger    = logging.getLogger(__name__)
@@ -856,8 +858,8 @@ def download_invoice(request, pk):
     try:
         order = SalesOrder.objects.prefetch_related(
             'items__product__package_items__component',
-        ).get(pk=pk)
-    except SalesOrder.DoesNotExist:
+        ).get(**order_pk_filter(pk))
+    except (SalesOrder.DoesNotExist, ValueError, ValidationError):
         return ApiResponse(message='Order not found', errors='Not found', status_code=404)
 
     role     = request.user.role.code
