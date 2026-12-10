@@ -398,11 +398,19 @@ def build_order_activity(order) -> list[dict]:
         'at':        order.created_at.isoformat(),
     })
 
+    consignment = getattr(order, 'courier_consignment', None)
+    # The hand-off to the courier is recorded twice: as the ASSIGNED status
+    # log (relabelled "Sent to <courier>" below) and as the consignment row.
+    # Show it once — the status log, marked as the courier hand-off.
+    courier_handoff_logged = False
+
     for log in order.status_logs.all():
         label_bn = _courier_status_label(order, is_bn=True) if log.to_status == 'ASSIGNED' else None
         label_en = _courier_status_label(order, is_bn=False) if log.to_status == 'ASSIGNED' else None
+        is_courier_handoff = bool(consignment and log.to_status == 'ASSIGNED')
+        courier_handoff_logged = courier_handoff_logged or is_courier_handoff
         events.append({
-            'type':      'STATUS_CHANGE',
+            'type':      'COURIER_CONSIGNMENT_CREATED' if is_courier_handoff else 'STATUS_CHANGE',
             'label_bn':  label_bn or STATUS_LABELS_BN.get(log.to_status, log.to_status),
             'label_en':  label_en or STATUS_LABELS_EN.get(log.to_status, log.to_status),
             'note_bn':   log.note_bn,
@@ -411,8 +419,7 @@ def build_order_activity(order) -> list[dict]:
             'at':        log.changed_at.isoformat(),
         })
 
-    consignment = getattr(order, 'courier_consignment', None)
-    if consignment:
+    if consignment and not courier_handoff_logged:
         events.append({
             'type':      'COURIER_CONSIGNMENT_CREATED',
             'label_bn':  f'{consignment.provider.name}-এ পাঠানো হয়েছে',
