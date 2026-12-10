@@ -16,6 +16,7 @@ from weasyprint.fonts import FontConfiguration
 from django.core.exceptions import ValidationError
 from api.models import SalesOrder, SiteSetting
 from api.permissions import has_permission
+from api.services.order_pricing import OrderPriceBreakdown, order_price_breakdown
 from api.services.order_service import order_pk_filter
 from api.utils.response import ApiResponse
 
@@ -84,6 +85,38 @@ def _fmt(value) -> str:
         return '0'
 
 
+def _price_rows(order: SalesOrder, t) -> tuple[list[tuple[str, str, str]], OrderPriceBreakdown]:
+    """Totals rows (label, amount text, css class) for the challan — the same
+    itemised breakdown the app and website show, so every printed row adds
+    up exactly to the total. The grand total row is rendered by the caller."""
+    b = order_price_breakdown(order)
+    money = lambda n: f'৳ {n:,}'
+    rows: list[tuple[str, str, str]] = []
+    if b.product_discount > 0:
+        rows.append((t('পণ্যের মূল্য', 'Regular price'), money(b.regular_total), ''))
+        rows.append((t('পণ্যে ছাড়', 'Product discount'), '− ' + money(b.product_discount), 'disc'))
+    rows.append((t('সাবটোটাল', 'Subtotal'), money(b.items_total), ''))
+    if b.first_order_discount > 0:
+        rows.append((t('প্রথম অর্ডার ছাড়', 'First-order discount'), '− ' + money(b.first_order_discount), 'disc'))
+    if b.promo_discount > 0:
+        code = f' ({b.promo_code})' if b.promo_code else ''
+        rows.append((t('প্রোমো কোড', 'Promo code') + code, '− ' + money(b.promo_discount), 'disc'))
+    if b.special_discount > 0:
+        rows.append((t('বিশেষ ছাড়', 'Special discount'), '− ' + money(b.special_discount), 'disc'))
+    if b.delivery > 0:
+        rows.append((t('ডেলিভারি চার্জ', 'Delivery charge'), money(b.delivery), ''))
+    if b.tax > 0:
+        rows.append((t('ট্যাক্স', 'Tax'), money(b.tax), ''))
+    if b.gateway_charge > 0:
+        rows.append((t('পেমেন্ট গেটওয়ে চার্জ', 'Payment gateway charge'), money(b.gateway_charge), ''))
+    if b.cashback_used > 0:
+        rows.append((t('ক্যাশব্যাক ব্যবহৃত', 'Cashback used'), '− ' + money(b.cashback_used), 'disc'))
+    if b.adjustment:
+        sign = '+ ' if b.adjustment > 0 else '− '
+        rows.append((t('সমন্বয়', 'Adjustment'), sign + money(abs(b.adjustment)), ''))
+    return rows, b
+
+
 PAGE_CSS = {
     'A4':      '@page { size: A4; margin: 0; }',
     'A5':      '@page { size: A5; margin: 0; }',
@@ -122,8 +155,6 @@ def _build_html(order: SalesOrder, lang: str, is_admin: bool = False, page_size:
     location_parts = [p for p in [order.shipping_district, order.shipping_thana, order.shipping_post_code] if p]
     location   = ', '.join(location_parts)
 
-    discount_amount    = Decimal(str(order.discount_amount or 0))
-    has_order_discount = discount_amount > 0
     show_cashback      = not order.is_guest and (is_admin or order.status == 'DELIVERED')
 
     # Once paid, "Cash on Delivery" would contradict the Status stamp right next
@@ -178,46 +209,15 @@ def _build_html(order: SalesOrder, lang: str, is_admin: bool = False, page_size:
         </tr>"""
 
     # ── Totals rows ───────────────────────────────────────────────────────────
-    totals_html = ""
-
-    if has_order_discount:
-        totals_html += f"""
-        <tr class="tot-row">
-            <td class="tot-label">{t('পণ্য মূল্য', 'Product Total')}</td>
-            <td class="tot-val">৳ {_fmt(order.subtotal + discount_amount)}</td>
+    price_rows, breakdown = _price_rows(order, t)
+    totals_html = "".join(
+        f"""
+        <tr class="tot-row{' disc-row' if css == 'disc' else ''}">
+            <td class="tot-label">{label}</td>
+            <td class="tot-val">{amount}</td>
         </tr>"""
-        totals_html += f"""
-        <tr class="tot-row disc-row">
-            <td class="tot-label">{t('ছাড়', 'Discount')}</td>
-            <td class="tot-val">− ৳ {_fmt(order.discount_amount)}</td>
-        </tr>"""
-
-    totals_html += f"""
-        <tr class="tot-row">
-            <td class="tot-label">{t('সাবটোটাল', 'Subtotal')}</td>
-            <td class="tot-val">৳ {_fmt(order.subtotal)}</td>
-        </tr>"""
-
-    if Decimal(str(order.delivery_charge)) > 0:
-        totals_html += f"""
-        <tr class="tot-row">
-            <td class="tot-label">{t('ডেলিভারি চার্জ', 'Delivery Charge')}</td>
-            <td class="tot-val">৳ {_fmt(order.delivery_charge)}</td>
-        </tr>"""
-
-    if Decimal(str(order.tax_amount)) > 0:
-        totals_html += f"""
-        <tr class="tot-row">
-            <td class="tot-label">{t('কর', 'Tax')}</td>
-            <td class="tot-val">৳ {_fmt(order.tax_amount)}</td>
-        </tr>"""
-
-    if Decimal(str(getattr(order, 'cashback_used', 0) or 0)) > 0:
-        totals_html += f"""
-        <tr class="tot-row disc-row">
-            <td class="tot-label">{t('ক্যাশব্যাক ব্যবহৃত', 'Cashback Used')}</td>
-            <td class="tot-val">− ৳ {_fmt(order.cashback_used)}</td>
-        </tr>"""
+        for label, amount, css in price_rows
+    )
 
     totals_html += f"""
         <tr class="grand-row">
@@ -227,8 +227,9 @@ def _build_html(order: SalesOrder, lang: str, is_admin: bool = False, page_size:
 
     # ── Below-totals messages ─────────────────────────────────────────────────
     msg_parts = []
-    if has_order_discount:
-        msg_parts.append(f'<div class="msg-savings">✓ {t(f"আপনি মোট ৳{_fmt(order.discount_amount)} সাশ্রয় করেছেন এই অর্ডারে।", f"You saved ৳{_fmt(order.discount_amount)} on this order.")}</div>')
+    if breakdown.total_savings > 0:
+        savings = f'{breakdown.total_savings:,}'
+        msg_parts.append(f'<div class="msg-savings">✓ {t(f"আপনি মোট ৳{savings} সাশ্রয় করেছেন এই অর্ডারে।", f"You saved ৳{savings} on this order.")}</div>')
 
     cb = Decimal(str(getattr(order, 'cashback_amount', 0) or 0))
     if cb > 0 and show_cashback:
@@ -496,6 +497,9 @@ def _thermal_page_height(order: SalesOrder) -> str:
         mm += 10  # item name line + qty×price line
         if item.product.is_package:
             mm += item.product.package_items.count() * 5
+    # Base assumes ~3 totals rows; the itemised breakdown can print more.
+    rows, _ = _price_rows(order, lambda bn, en: en)
+    mm += 4 * max(0, len(rows) - 3)
     return f'{mm + 10}mm'  # +10mm buffer
 
 
@@ -531,33 +535,25 @@ def _build_thermal_html(order: SalesOrder, lang: str, is_admin: bool = False) ->
                 comp_qty  = int(float(pi.quantity)) * qty
                 items_html += f'<div class="sub-item">↳ {comp_name} &times; {comp_qty}</div>'
 
-    discount_amount = Decimal(str(order.discount_amount or 0))
     if order.payment_status == 'PAID':
         payment_label = t('পেইড', 'Paid')
     else:
         payment_label = t('ক্যাশ অন ডেলিভারি', 'Cash on Delivery') if order.payment_method == 'COD' else t('অনলাইন', 'Online')
 
-    totals_html = f'<div class="tot-row"><span>{t("সাবটোটাল","Subtotal")}</span><span>৳ {_fmt(order.subtotal)}</span></div>'
-
-    if discount_amount > 0:
-        totals_html += f'<div class="tot-row disc"><span>{t("ছাড়","Discount")}</span><span>− ৳ {_fmt(discount_amount)}</span></div>'
-
-    if Decimal(str(order.delivery_charge)) > 0:
-        totals_html += f'<div class="tot-row"><span>{t("ডেলিভারি","Delivery")}</span><span>৳ {_fmt(order.delivery_charge)}</span></div>'
-
-    if Decimal(str(order.tax_amount)) > 0:
-        totals_html += f'<div class="tot-row"><span>{t("কর","Tax")}</span><span>৳ {_fmt(order.tax_amount)}</span></div>'
-
-    if Decimal(str(getattr(order, 'cashback_used', 0) or 0)) > 0:
-        totals_html += f'<div class="tot-row disc"><span>{t("ক্যাশব্যাক ব্যবহৃত","Cashback Used")}</span><span>− ৳ {_fmt(order.cashback_used)}</span></div>'
+    price_rows, breakdown = _price_rows(order, t)
+    totals_html = ''.join(
+        f'<div class="tot-row{" disc" if css == "disc" else ""}"><span>{label}</span><span>{amount}</span></div>'
+        for label, amount, css in price_rows
+    )
 
     paid_html = ''
     if order.payment_status == 'PAID':
         paid_html = f'<div class="tot-row"><span>{t("পেইড","Paid")}</span><span>৳ {_fmt(order.grand_total)}</span></div>'
 
     msg_parts = []
-    if discount_amount > 0:
-        msg_parts.append(f'<div class="msg-savings">✓ {t(f"আপনি মোট ৳{_fmt(discount_amount)} সাশ্রয় করেছেন এই অর্ডারে।", f"You saved ৳{_fmt(discount_amount)} on this order.")}</div>')
+    if breakdown.total_savings > 0:
+        savings = f'{breakdown.total_savings:,}'
+        msg_parts.append(f'<div class="msg-savings">✓ {t(f"আপনি মোট ৳{savings} সাশ্রয় করেছেন এই অর্ডারে।", f"You saved ৳{savings} on this order.")}</div>')
 
     cb = Decimal(str(getattr(order, 'cashback_amount', 0) or 0))
     if cb > 0 and not order.is_guest:
