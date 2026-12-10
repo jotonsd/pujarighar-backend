@@ -70,7 +70,7 @@ def _courier_status_label(order, is_bn: bool) -> str | None:
     if not consignment:
         return None
     name = consignment.provider.name
-    return f'{name}-এ পাঠানো হয়েছে' if is_bn else f'Sent to {name}'
+    return f'{name}-এ এসাইন করা হয়েছে' if is_bn else f'Sent to {name}'
 
 
 class OrderStatusLogSerializer(serializers.ModelSerializer):
@@ -423,7 +423,7 @@ def build_order_activity(order) -> list[dict]:
     if consignment and not courier_handoff_logged:
         events.append({
             'type':      'COURIER_CONSIGNMENT_CREATED',
-            'label_bn':  f'{consignment.provider.name}-এ পাঠানো হয়েছে',
+            'label_bn':  f'{consignment.provider.name}-এ এসাইন করা হয়েছে',
             'label_en':  f'Sent to {consignment.provider.name}',
             'note_bn':   '',
             'note_en':   '',
