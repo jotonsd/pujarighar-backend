@@ -411,6 +411,7 @@ def build_order_activity(order) -> list[dict]:
         courier_handoff_logged = courier_handoff_logged or is_courier_handoff
         events.append({
             'type':      'COURIER_CONSIGNMENT_CREATED' if is_courier_handoff else 'STATUS_CHANGE',
+            'status':    log.to_status,
             'label_bn':  label_bn or STATUS_LABELS_BN.get(log.to_status, log.to_status),
             'label_en':  label_en or STATUS_LABELS_EN.get(log.to_status, log.to_status),
             'note_bn':   log.note_bn,
