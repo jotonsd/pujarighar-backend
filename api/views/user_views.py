@@ -43,7 +43,7 @@ def _nav_registry() -> list:
         return {'href': href, 'icon': icon, 'label_bn': bn, 'label_en': en, '_module': module}
 
     return [
-        link('/admin/orders/new',  'receipt',      'POS',            'POS', 'pos'),
+        link('/admin/orders/new',  'qr-code',      'POS',            'POS', 'pos'),
         link('/admin/orders',      'shopping-bag', 'অর্ডার',          'Orders', 'orders'),
         group('layout-dashboard', 'ড্যাশবোর্ড', 'Dashboard', [
             item('/admin/dashboard',  'bar-chart',   'ওভারভিউ',              'Overview', 'dashboard_overview'),
