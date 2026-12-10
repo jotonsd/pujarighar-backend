@@ -474,10 +474,12 @@ class OrderService:
 
     @transaction.atomic
     def apply_discount(self, order: SalesOrder, discount_type: str, discount_value: Decimal, user: User) -> SalesOrder:
-        if order.status not in ('PENDING', 'CONFIRMED'):
+        # PACKED too: the parcel is ready but not handed over yet, so the
+        # price can still change (stock is unaffected by a discount).
+        if order.status not in ('PENDING', 'CONFIRMED', 'PACKED'):
             raise ValidationError({
-                'message_bn': 'শুধুমাত্র পেন্ডিং বা নিশ্চিত অর্ডারে ছাড় প্রয়োগ করা যায়',
-                'message_en': 'Discount can only be applied to pending or confirmed orders',
+                'message_bn': 'শুধুমাত্র পেন্ডিং, নিশ্চিত বা প্যাক করা অর্ডারে ছাড় প্রয়োগ করা যায়',
+                'message_en': 'Discount can only be applied to pending, confirmed or packed orders',
             })
         if order.payment_status == 'PAID':
             raise ValidationError({
