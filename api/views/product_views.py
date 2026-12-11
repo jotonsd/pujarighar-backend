@@ -294,7 +294,7 @@ def resolve_qr_code(request):
         )
     return ApiResponse(
         message="Product resolved",
-        data={'product_id': product.id, 'variant_id': variant_id},
+        data={'product_id': product.id, 'slug': product.slug, 'variant_id': variant_id},
     )
 
 
