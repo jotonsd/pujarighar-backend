@@ -404,6 +404,20 @@ def pathao_webhook(request):
         return ApiResponse(message='Failed to process webhook', errors=str(e), status_code=400)
 
 
+def _carrybee_header_summary(request) -> dict:
+    """Which headers Carrybee actually sent — names plus only the first 4
+    characters of each value, never a full value — to find where it puts the
+    webhook secret, since X-CB-Webhook-Integration-Header arrives empty."""
+    sent = {
+        k[5:].replace('_', '-').title(): (str(v)[:4] + '…') if v else '(empty)'
+        for k, v in request.META.items()
+        if k.startswith('HTTP_') and k not in ('HTTP_COOKIE', 'HTTP_AUTHORIZATION')
+    }
+    if 'HTTP_AUTHORIZATION' in request.META:
+        sent['Authorization'] = '(present)'
+    return sent
+
+
 @api_view(['POST'])
 @authentication_classes([])  # same reasoning as steadfast_webhook/pathao_webhook
                              # above — this endpoint's auth is Carrybee's own
@@ -434,6 +448,7 @@ def carrybee_webhook(request):
         logger.info(
             'Carrybee webhook integration check: secret header '
             + ('missing' if not header_secret else ('matches' if header_secret == expected_secret else 'does NOT match'))
+            + f'; headers sent: {_carrybee_header_summary(request)}'
         )
         if not provider.webhook_verification_secret:
             logger.warning('Carrybee webhook integration check failed: no webhook_verification_secret configured for this provider')
@@ -446,16 +461,7 @@ def carrybee_webhook(request):
 
     expected = decrypt_token(provider.webhook_secret_encrypted)
     if not header_secret or not expected or header_secret != expected:
-        # Which headers Carrybee actually sent (names + first 4 chars only,
-        # never a full value) — to find where its event calls carry the
-        # secret, since X-CB-Webhook-Integration-Header arrives empty on them.
-        sent = {
-            k[5:].replace('_', '-').title(): (str(v)[:4] + '…') if v else '(empty)'
-            for k, v in request.META.items()
-            if k.startswith('HTTP_') and k not in ('HTTP_COOKIE', 'HTTP_AUTHORIZATION')
-        }
-        if 'HTTP_AUTHORIZATION' in request.META:
-            sent['Authorization'] = '(present)'
+        sent = _carrybee_header_summary(request)
         logger.warning(
             f'Carrybee webhook rejected: secret mismatch (got {header_secret[:8] + "..." if header_secret else "(empty)"}); '
             f'headers sent: {sent}'
