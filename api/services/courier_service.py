@@ -400,22 +400,23 @@ class CourierService:
                     order = order_svc.pick_up(order, user)
                 order_svc.rider_assign(order, user)
             elif action == 'DISPATCH' and order.status in ('ASSIGNED', 'PICKED', 'RIDER_ASSIGNED'):
-                # A later-stage event (in-transit, at-the-sorting-hub, ...)
-                # arriving while still ASSIGNED/PICKED means the courier
-                # skipped sending a discrete pickup/rider-assigned event —
-                # the package obviously got that far regardless, so backfill
-                # those waypoints first rather than jumping straight to
-                # ON_THE_WAY and losing that history.
+                # In transit while still ASSIGNED means the courier skipped a
+                # discrete pickup event — the parcel obviously got picked up,
+                # so backfill PICKED. Never backfill RIDER_ASSIGNED here:
+                # couriers send their real rider event (assigned-for-
+                # delivery) AFTER in-transit, so a backfilled one was always
+                # fake and then showed up twice once the real one arrived.
+                # PICKED -> ON_THE_WAY is a valid direct transition.
                 if order.status == 'ASSIGNED':
                     order = order_svc.pick_up(order, user)
-                if order.status == 'PICKED':
-                    order = order_svc.rider_assign(order, user)
                 order_svc.dispatch(order, user)
             elif action == 'DELIVER' and order.status in ('ASSIGNED', 'PICKED', 'RIDER_ASSIGNED', 'ON_THE_WAY'):
                 if order.status == 'ASSIGNED':
                     order = order_svc.pick_up(order, user)
+                # PICKED can't go straight to DELIVERED — fill in the transit
+                # step (it must have travelled), not a rider step nobody sent.
                 if order.status == 'PICKED':
-                    order = order_svc.rider_assign(order, user)
+                    order = order_svc.dispatch(order, user)
                 # RIDER_ASSIGNED and ON_THE_WAY both transition straight to
                 # DELIVERED now (RIDER_ASSIGNED commonly arrives AFTER
                 # ON_THE_WAY in practice, so there's no real "dispatch" step
