@@ -437,7 +437,20 @@ def carrybee_webhook(request):
 
     expected = decrypt_token(provider.webhook_secret_encrypted)
     if not header_secret or not expected or header_secret != expected:
-        logger.warning(f'Carrybee webhook rejected: secret mismatch (got {header_secret[:8] + "..." if header_secret else "(empty)"})')
+        # Which headers Carrybee actually sent (names + first 4 chars only,
+        # never a full value) — to find where its event calls carry the
+        # secret, since X-CB-Webhook-Integration-Header arrives empty on them.
+        sent = {
+            k[5:].replace('_', '-').title(): (str(v)[:4] + '…') if v else '(empty)'
+            for k, v in request.META.items()
+            if k.startswith('HTTP_') and k not in ('HTTP_COOKIE', 'HTTP_AUTHORIZATION')
+        }
+        if 'HTTP_AUTHORIZATION' in request.META:
+            sent['Authorization'] = '(present)'
+        logger.warning(
+            f'Carrybee webhook rejected: secret mismatch (got {header_secret[:8] + "..." if header_secret else "(empty)"}); '
+            f'headers sent: {sent}'
+        )
         return ApiResponse(message='Invalid or missing signature', errors='Unauthorized', status_code=401)
 
     try:
