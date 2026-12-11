@@ -438,17 +438,25 @@ def carrybee_webhook(request):
     # (same shape as Pathao's one-time dashboard-shown verification secret,
     # stored in webhook_verification_secret, separate from the real ongoing
     # event secret in webhook_secret_encrypted).
-    header_secret = request.META.get('HTTP_X_CB_WEBHOOK_INTEGRATION_HEADER', '')
+    # Carrybee's docs say the webhook secret arrives in
+    # X-CB-Webhook-Integration-Header, but real traffic (confirmed from
+    # production logs, on both the setup probe and order events) carries it
+    # in X-Carrybee-Webhook-Signature instead — read that, keeping the
+    # documented name only as a fallback in case they ever switch to it.
+    header_secret = (
+        request.META.get('HTTP_X_CARRYBEE_WEBHOOK_SIGNATURE', '')
+        or request.META.get('HTTP_X_CB_WEBHOOK_INTEGRATION_HEADER', '')
+    )
+    expected = decrypt_token(provider.webhook_secret_encrypted) or ''
+    secret_ok = bool(header_secret and expected and secrets.compare_digest(header_secret, expected))
+
     if request.data.get('event') == 'webhook.integration':
-        # Carrybee's docs say this setup probe carries the webhook secret in
-        # the same header as real events — log whether it arrived and
-        # matches (never the value), so a broken secret shows up on setup
-        # instead of only when real order events start being rejected.
-        expected_secret = decrypt_token(provider.webhook_secret_encrypted)
+        # Log whether the secret arrived and matches (never the value), so a
+        # broken secret shows up on setup instead of only when real order
+        # events start being rejected.
         logger.info(
             'Carrybee webhook integration check: secret header '
-            + ('missing' if not header_secret else ('matches' if header_secret == expected_secret else 'does NOT match'))
-            + f'; headers sent: {_carrybee_header_summary(request)}'
+            + ('missing' if not header_secret else ('matches' if secret_ok else 'does NOT match'))
         )
         if not provider.webhook_verification_secret:
             logger.warning('Carrybee webhook integration check failed: no webhook_verification_secret configured for this provider')
@@ -459,8 +467,7 @@ def carrybee_webhook(request):
             headers={'X-CB-Webhook-Integration-Header': provider.webhook_verification_secret},
         )
 
-    expected = decrypt_token(provider.webhook_secret_encrypted)
-    if not header_secret or not expected or header_secret != expected:
+    if not secret_ok:
         sent = _carrybee_header_summary(request)
         logger.warning(
             f'Carrybee webhook rejected: secret mismatch (got {header_secret[:8] + "..." if header_secret else "(empty)"}); '
@@ -473,7 +480,7 @@ def carrybee_webhook(request):
         return ApiResponse(
             message='Webhook received successfully.',
             status_code=202,
-            headers={'X-CB-Webhook-Integration-Header': header_secret},
+            headers={'X-CB-Webhook-Integration-Header': provider.webhook_verification_secret},
         )
     except Exception as e:
         logger.error(f'Carrybee webhook error: {e}', exc_info=True)
