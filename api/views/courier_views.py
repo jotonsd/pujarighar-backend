@@ -461,6 +461,9 @@ def carrybee_webhook(request):
         if not provider.webhook_verification_secret:
             logger.warning('Carrybee webhook integration check failed: no webhook_verification_secret configured for this provider')
             return ApiResponse(message='Not configured', errors='webhook_verification_secret is not set', status_code=500)
+        # Same "Webhook Verified" admin notification + Telegram ping Pathao's
+        # handshake sends.
+        _svc.notify_webhook_verified(provider)
         return ApiResponse(
             message='Webhook received successfully.',
             status_code=202,
