@@ -426,6 +426,15 @@ def carrybee_webhook(request):
     # event secret in webhook_secret_encrypted).
     header_secret = request.META.get('HTTP_X_CB_WEBHOOK_INTEGRATION_HEADER', '')
     if request.data.get('event') == 'webhook.integration':
+        # Carrybee's docs say this setup probe carries the webhook secret in
+        # the same header as real events — log whether it arrived and
+        # matches (never the value), so a broken secret shows up on setup
+        # instead of only when real order events start being rejected.
+        expected_secret = decrypt_token(provider.webhook_secret_encrypted)
+        logger.info(
+            'Carrybee webhook integration check: secret header '
+            + ('missing' if not header_secret else ('matches' if header_secret == expected_secret else 'does NOT match'))
+        )
         if not provider.webhook_verification_secret:
             logger.warning('Carrybee webhook integration check failed: no webhook_verification_secret configured for this provider')
             return ApiResponse(message='Not configured', errors='webhook_verification_secret is not set', status_code=500)
