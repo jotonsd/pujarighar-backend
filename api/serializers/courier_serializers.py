@@ -57,12 +57,14 @@ class CourierTrackingEventSerializer(serializers.ModelSerializer):
 
 def build_courier_tracking_url(consignment: CourierConsignment) -> str | None:
     """Public tracking-page URL for this consignment, on the provider's own
-    site — currently only Pathao exposes one (Steadfast doesn't have an
+    site — Pathao and Carrybee expose one (Steadfast doesn't have an
     equivalent public tracker in what we've integrated)."""
     if not consignment.consignment_id:
         return None
     if consignment.provider.code == 'PATHAO':
         return f'https://merchant.pathao.com/tracking?consignment_id={consignment.consignment_id}&phone={consignment.order.shipping_phone}'
+    if consignment.provider.code == 'CARRYBEE':
+        return f'https://merchant.carrybee.com/order-track/{consignment.consignment_id}'
     return None
 
 
