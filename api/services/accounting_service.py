@@ -714,6 +714,20 @@ class AccountingService:
         ).exclude(status__in=sales_status_exclude)
         this_month_orders = this_month_orders_qs.count()
         this_month_sales_amount = this_month_orders_qs.aggregate(t=Sum('grand_total'))['t'] or Decimal('0')
+        # What the couriers keep for delivering these same orders — the
+        # delivery fee each courier reported plus its COD collection fee
+        # (same two amounts _post_delivery_expense_if_needed books as the
+        # delivery expense). Orders with no courier, or whose courier hasn't
+        # reported a fee yet, contribute 0.
+        from api.models import CourierConsignment
+        courier_cost = Decimal('0')
+        for c in CourierConsignment.objects.filter(order__in=this_month_orders_qs).select_related('provider'):
+            fee = c.delivery_charge or Decimal('0')
+            pct = c.provider.cod_fee_percent or Decimal('0')
+            if pct > 0 and (c.cod_amount or 0) > 0:
+                fee += (c.cod_amount * pct / 100).quantize(Decimal('0.01'))
+            courier_cost += fee
+        this_month_net_sales_amount = this_month_sales_amount - courier_cost
         return {
             # existing
             'week_orders':           week_orders_qs.count(),
@@ -742,6 +756,8 @@ class AccountingService:
             'credit_stock_value':    str(credit_stock_value),
             'this_month_orders':     this_month_orders,
             'this_month_sales_amount': str(this_month_sales_amount),
+            'this_month_courier_cost': str(courier_cost),
+            'this_month_net_sales_amount': str(this_month_net_sales_amount),
             'recent_orders':         recent_orders,
             'top_products':          top_products,
             'period_from':           period_start.isoformat(),
