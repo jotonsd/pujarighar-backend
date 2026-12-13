@@ -7,6 +7,7 @@ from api.views.short_link_views import resolve_short_link
 
 urlpatterns = [
     path('', api_home, name='api-home'),
+    path('api/partner/v1/', include('api.partner_api.urls')),
     path('api/', include('api.urls')),
     path('t/<str:code>/', resolve_short_link, name='short-link'),
 ]

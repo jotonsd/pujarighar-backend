@@ -1,0 +1,52 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex, nofollow">
+  <title>Partner login — PujariGhar API</title>
+  <style>
+    :root { --bg:#FFF8F1; --card:#FFFFFF; --text:#1F2937; --muted:#6B7280; --border:#F3E4D6;
+            --brand:#E8501B; --brand-soft:#FDEBE3; --input:#FFFFFF; --bad:#DC2626; --bad-soft:#FEE2E2; }
+    @media (prefers-color-scheme: dark) {
+      :root { --bg:#111827; --card:#1F2937; --text:#F3F4F6; --muted:#9CA3AF; --border:#374151;
+              --brand:#F97316; --brand-soft:rgba(249,115,22,.15); --input:#111827; --bad:#F87171; --bad-soft:rgba(220,38,38,.18); }
+    }
+    * { box-sizing: border-box; }
+    body { margin:0; min-height:100vh; display:flex; align-items:center; justify-content:center; padding:24px;
+           background:var(--bg); color:var(--text); font-family:system-ui,-apple-system,"Segoe UI",Roboto,"Noto Sans Bengali",sans-serif; }
+    .card { width:100%; max-width:400px; background:var(--card); border:1px solid var(--border); border-radius:20px;
+            padding:32px 28px; box-shadow:0 10px 30px rgba(0,0,0,.06); }
+    .logo { display:block; margin:0 auto 16px; height:56px; width:auto; max-width:200px; object-fit:contain; }
+    h1 { margin:0; font-size:20px; text-align:center; }
+    h1 span { color:var(--brand); }
+    .sub { margin:6px 0 22px; color:var(--muted); font-size:14px; text-align:center; }
+    label { display:block; font-size:13px; font-weight:600; margin:14px 0 6px; }
+    input { width:100%; padding:11px 13px; border-radius:12px; border:1px solid var(--border); background:var(--input);
+            color:var(--text); font-size:15px; outline:none; }
+    input:focus { border-color:var(--brand); box-shadow:0 0 0 3px var(--brand-soft); }
+    button { width:100%; margin-top:20px; padding:12px; border:0; border-radius:12px; background:var(--brand); color:#fff;
+             font-weight:600; font-size:15px; cursor:pointer; }
+    button:hover { filter:brightness(1.08); }
+    .error { background:var(--bad-soft); color:var(--bad); border-radius:10px; padding:10px 12px; font-size:14px; margin-bottom:6px; }
+    footer { margin-top:18px; text-align:center; color:var(--muted); font-size:12px; }
+  </style>
+</head>
+<body>
+  <main class="card">
+    <img class="logo" src="{{ logo_url }}" alt="PujariGhar">
+    <h1>পূজারী<span>ঘর</span> Partner Portal</h1>
+    <p class="sub">Sign in to read the API documentation</p>
+    {% if error %}<div class="error" role="alert">{{ error }}</div>{% endif %}
+    <form method="post" autocomplete="on">
+      {% csrf_token %}
+      <label for="email">Email</label>
+      <input id="email" name="email" type="email" value="{{ email }}" required autofocus autocomplete="username">
+      <label for="password">Password</label>
+      <input id="password" name="password" type="password" required autocomplete="current-password">
+      <button type="submit">Sign in</button>
+    </form>
+    <footer>Don't have an account? Contact the PujariGhar team.<br>© {{ year }} PujariGhar</footer>
+  </main>
+</body>
+</html>

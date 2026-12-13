@@ -896,6 +896,9 @@ ORDER_SOURCE_CHOICES = [
     ('MOBILE_APP', 'মোবাইল অ্যাপ'),
     ('AI_CHATBOT', 'ব্রাহ্মণ AI'),
     ('POS',        'POS'),
+    # Placed by an external business through the partner API
+    # (/api/partner/v1/) — see ApiPartner / ApiPartnerOrder.
+    ('PARTNER',    'API পার্টনার'),
 ]
 
 ALLOWED_TRANSITIONS = {
@@ -2283,3 +2286,76 @@ class BlogPost(BaseModel):
                 slug = f'{base}-{n}'
             self.slug = slug
         super().save(*args, **kwargs)
+
+
+# ─── Partner API ──────────────────────────────────────────────────────────────
+
+class ApiPartner(BaseModel):
+    """An external business allowed to use the partner API (/api/partner/v1/):
+    browse the catalog and place / list / cancel its own orders.
+
+    Unrelated to `Partner` above (profit-share investors).
+
+    Two separate credentials:
+      * client_id + client_secret — for their SERVER. Exchanged at
+        /api/partner/v1/auth/token/ for a short-lived Bearer access token
+        (OAuth2 client-credentials style). Only the secret's SHA-256 hash is
+        stored; it is shown once when created/rotated. `secret_version` is
+        baked into every issued token, so rotating the secret instantly
+        invalidates all tokens issued before.
+      * contact_email + portal password — for a PERSON to sign in to the
+        docs portal (/api/partner/v1/docs/). Standard Django password hash."""
+    name           = models.CharField(max_length=200)
+    contact_name   = models.CharField(max_length=200, blank=True, default='')
+    contact_phone  = models.CharField(max_length=20, blank=True, default='')
+    contact_email  = models.EmailField(unique=True)
+    client_id      = models.CharField(max_length=40, unique=True, db_index=True)
+    client_secret_hash = models.CharField(max_length=64)
+    secret_version = models.PositiveIntegerField(default=1)
+    portal_password = models.CharField(max_length=128, blank=True, default='')
+    is_active      = models.BooleanField(default=True)
+    can_order      = models.BooleanField(default=True)
+    rate_limit_per_minute = models.PositiveIntegerField(default=60)
+    notes          = models.TextField(blank=True, default='')
+    last_used_at   = models.DateTimeField(null=True, blank=True)
+    created_by     = models.ForeignKey(User, null=True, blank=True, on_delete=models.SET_NULL, related_name='+')
+
+    class Meta:
+        ordering = ['name']
+
+    def __str__(self):
+        return self.name
+
+    # Lets an ApiPartner stand in as DRF's request.user.
+    @property
+    def is_authenticated(self) -> bool:
+        return True
+
+    def set_portal_password(self, raw: str) -> None:
+        from django.contrib.auth.hashers import make_password
+        self.portal_password = make_password(raw)
+
+    def check_portal_password(self, raw: str) -> bool:
+        from django.contrib.auth.hashers import check_password
+        return bool(self.portal_password) and check_password(raw, self.portal_password)
+
+
+class ApiPartnerOrder(BaseModel):
+    """Links a SalesOrder to the ApiPartner that placed it. `partner_reference`
+    is the partner's own order id — unique per partner, so a retried create
+    request returns the existing order instead of placing a duplicate."""
+    partner           = models.ForeignKey(ApiPartner, on_delete=models.PROTECT, related_name='orders')
+    order             = models.OneToOneField(SalesOrder, on_delete=models.CASCADE, related_name='partner_link')
+    partner_reference = models.CharField(max_length=100, null=True, blank=True)
+
+    class Meta:
+        ordering = ['-created_at']
+        constraints = [
+            models.UniqueConstraint(
+                fields=['partner', 'partner_reference'],
+                name='uniq_partner_reference_per_partner',
+            ),
+        ]
+
+    def __str__(self):
+        return f'{self.partner.name} → {self.order.order_number}'

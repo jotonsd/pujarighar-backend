@@ -28,10 +28,7 @@
       width: 100%; max-width: 440px; background: var(--card); border: 1px solid var(--border);
       border-radius: 20px; padding: 32px 28px; box-shadow: 0 10px 30px rgba(0,0,0,.06); text-align: center;
     }
-    .logo {
-      width: 64px; height: 64px; margin: 0 auto 16px; border-radius: 18px; background: var(--brand-soft);
-      display: flex; align-items: center; justify-content: center; font-size: 32px;
-    }
+    .logo { display:block; margin:0 auto 16px; height:56px; width:auto; max-width:200px; object-fit:contain; }
     h1 { margin: 0; font-size: 22px; font-weight: 700; }
     h1 span { color: var(--brand); }
     .sub { margin: 6px 0 24px; color: var(--muted); font-size: 14px; }
@@ -61,7 +58,7 @@
 </head>
 <body>
   <main class="card">
-    <div class="logo" aria-hidden="true">🪔</div>
+    <img class="logo" src="{{ logo_url }}" alt="PujariGhar">
     <h1>পূজারী<span>ঘর</span> API</h1>
     <p class="sub">PujariGhar backend service</p>
 
@@ -87,6 +84,7 @@
     </dl>
 
     <a class="btn" href="{{ site_url }}">ওয়েবসাইটে যান · Visit website →</a>
+    <p style="margin:14px 0 0;font-size:13px"><a href="/api/partner/v1/docs/" style="color:var(--brand)">পার্টনার API ডকুমেন্টেশন · Partner API docs</a></p>
     <footer>© {{ year }} PujariGhar</footer>
   </main>
 </body>

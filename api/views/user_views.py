@@ -50,6 +50,7 @@ def _nav_registry() -> list:
             item('/admin/analytics',  'trending-up', 'অ্যানালিটিক্স ও এসইও', 'Analytics & SEO', 'analytics'),
             item('/admin/courier',    'truck',       'কুরিয়ার',              'Courier', 'courier'),
             item('/admin/sms',        'message-square', 'এসএমএস',           'SMS', 'sms'),
+            item('/admin/api-partners', 'plug',      'API পার্টনার',       'API Partners', 'api_partners'),
         ]),
         group('boxes', 'পণ্য ব্যবস্থাপনা', 'Product Mgt', [
             group('package', 'পণ্য', 'Catalog', [

@@ -817,7 +817,7 @@ class OrderService:
 
         self._adjust_order_item_stock(product, quantity, order.id, user, variant=variant)
 
-        product._channel = order.source
+        product._channel = 'WEBSITE' if order.source == 'PARTNER' else order.source
         unit_price = variant.effective_price if variant else product.effective_price
         SalesOrderItem.objects.create(
             order=order, product=product,
@@ -1480,7 +1480,7 @@ class OrderService:
             profile.refresh_from_db(fields=['cashback_balance'])
 
         for p, v, q in resolved_replacements:
-            p._channel = original_order.source
+            p._channel = 'WEBSITE' if original_order.source == 'PARTNER' else original_order.source
         original_subtotal = sum(((v.original_price if v else p.original_price) * q for p, v, q in resolved_replacements), Decimal('0'))
         subtotal          = sum(((v.effective_price if v else p.effective_price) * q for p, v, q in resolved_replacements), Decimal('0'))
         total_weight      = sum(((p.weight_kg or Decimal('0')) * q for p, v, q in resolved_replacements), Decimal('0'))

@@ -1,5 +1,6 @@
 from django.urls import path
 from . import views
+from .partner_api import admin_views as api_partner_admin
 
 urlpatterns = [
     # ─── Auth ─────────────────────────────────────────────────────────────────
@@ -167,6 +168,14 @@ urlpatterns = [
     path('suppliers/<uuid:pk>/payments/<uuid:payment_pk>/delete/',  views.delete_supplier_payment,  name='supplier-payment-delete'),
 
     # ─── Partners ─────────────────────────────────────────────────────────────
+    # Admin: partner API accounts (Dashboard → API Partners)
+    path('api-partners/',                               api_partner_admin.list_api_partners,             name='api-partner-list'),
+    path('api-partners/create/',                        api_partner_admin.create_api_partner,            name='api-partner-create'),
+    path('api-partners/<uuid:pk>/update/',              api_partner_admin.update_api_partner,            name='api-partner-update'),
+    path('api-partners/<uuid:pk>/reset-secret/',        api_partner_admin.reset_api_partner_secret,      name='api-partner-reset-secret'),
+    path('api-partners/<uuid:pk>/reset-credentials/',   api_partner_admin.reset_api_partner_credentials, name='api-partner-reset-credentials'),
+    path('api-partners/<uuid:pk>/reset-password/',      api_partner_admin.reset_api_partner_password,    name='api-partner-reset-password'),
+    path('api-partners/<uuid:pk>/delete/',              api_partner_admin.delete_api_partner,            name='api-partner-delete'),
     path('partners/',                                                       views.list_partners,           name='partner-list'),
     path('partners/create/',                                                views.create_partner,          name='partner-create'),
     path('partners/<uuid:pk>/update/',                                      views.update_partner,          name='partner-update'),

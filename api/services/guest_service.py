@@ -69,7 +69,7 @@ class GuestCheckoutService:
     def checkout(self, validated_data: dict, customer: User | None = None,
                  discount_type: str = 'NONE', discount_value: Decimal = Decimal('0'),
                  is_pos: bool = False, is_mobile_app: bool = False,
-                 payment_status: str = 'UNPAID') -> SalesOrder:
+                 payment_status: str = 'UNPAID', partner_name: str = '') -> SalesOrder:
         items          = validated_data['items']
         shipping       = validated_data
         payment_method = validated_data.get('payment_method', 'COD')
@@ -78,7 +78,11 @@ class GuestCheckoutService:
         # own signal on the same public endpoint a real guest also uses;
         # is_mobile_app is the same idea for a guest checkout placed from
         # the Flutter app (view reads it off the X-Client-Platform header).
-        if is_pos:
+        # partner_name is passed only by PartnerApiService (never read off
+        # request data) — an order placed by an external API partner.
+        if partner_name:
+            source = 'PARTNER'
+        elif is_pos:
             source = 'POS'
         elif validated_data.get('placed_via_ai'):
             source = 'AI_CHATBOT'
@@ -87,9 +91,11 @@ class GuestCheckoutService:
         else:
             source = 'WEBSITE'
 
-        # Validate stock for all items
+        # Validate stock for all items. Partner orders are priced like the
+        # website (same discounts) — PARTNER itself is not a discount scope.
+        price_channel = 'WEBSITE' if source == 'PARTNER' else source
         for item in items:
-            item['product']._channel = source
+            item['product']._channel = price_channel
             self._validate_stock(item['product'], item['quantity'], variant=item.get('variant'))
 
         order_number = generate_order_number()
@@ -211,7 +217,7 @@ class GuestCheckoutService:
         # same reasoning as the logged-in checkout flow.
         if payment_method != 'COD' and is_pos:
             self._create_sale_journal(order)
-        self._notify_admins(order)
+        self._notify_admins(order, partner_name=partner_name)
         logger.info(f"Guest order created: {order.order_number} phone={order.shipping_phone}")
         return order
 
@@ -403,7 +409,7 @@ class GuestCheckoutService:
                     journal_entry=entry, account=acct, debit=debit, credit=credit,
                 )
 
-    def _notify_admins(self, order: SalesOrder) -> None:
+    def _notify_admins(self, order: SalesOrder, partner_name: str = '') -> None:
         admins  = get_notified_users()
         amount  = f'৳{math.ceil(order.grand_total):,}'
         name_bn = order.shipping_name_bn or order.shipping_name_en or '—'
@@ -412,8 +418,10 @@ class GuestCheckoutService:
         notifications = [
             Notification(
                 user=admin,
-                title_bn=f'নতুন অর্ডার {"(গেস্ট) " if is_guest else ""}— {order.order_number}',
-                title_en=f'New {"Guest " if is_guest else ""}Order — {order.order_number}',
+                title_bn=(f'নতুন পার্টনার অর্ডার ({partner_name}) — {order.order_number}' if partner_name
+                          else f'নতুন অর্ডার {"(গেস্ট) " if is_guest else ""}— {order.order_number}'),
+                title_en=(f'New Partner Order ({partner_name}) — {order.order_number}' if partner_name
+                          else f'New {"Guest " if is_guest else ""}Order — {order.order_number}'),
                 body_bn=f'{name_bn} থেকে **{amount}** মূল্যের অর্ডার।',
                 body_en=f'Order of **{amount}** from {name_en}.',
                 reference_type='ORDER_CREATED',

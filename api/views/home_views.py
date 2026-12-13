@@ -7,6 +7,8 @@ version strings, settings or other internals.
 import time
 
 from django.conf import settings
+
+from api.utils.brand_logo import brand_logo_url
 from django.db import connection
 from django.shortcuts import render
 from django.utils import timezone
@@ -33,5 +35,6 @@ def api_home(request):
         'now': timezone.localtime(),
         'year': timezone.localtime().year,
         'site_url': settings.FRONTEND_URL,
+        'logo_url': brand_logo_url(request),
     }
     return render(request, 'api/home.html', context, status=200 if db_ok else 503)

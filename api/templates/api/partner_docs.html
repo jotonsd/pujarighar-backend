@@ -1,0 +1,694 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex, nofollow">
+  <title>PujariGhar Partner API — v1</title>
+  <style>
+    :root {
+      --bg: #FFF8F1; --card: #FFFFFF; --text: #1F2937; --muted: #6B7280; --border: #F3E4D6;
+      --brand: #E8501B; --brand-soft: #FDEBE3; --code-bg: #1F2937; --code-text: #F9FAFB;
+      --get: #2563EB; --get-soft: #DBEAFE; --post: #16A34A; --post-soft: #DCFCE7;
+      --warn: #B45309; --warn-soft: #FEF3C7;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #111827; --card: #1F2937; --text: #F3F4F6; --muted: #9CA3AF; --border: #374151;
+        --brand: #F97316; --brand-soft: rgba(249,115,22,.15); --code-bg: #0B1220; --code-text: #E5E7EB;
+        --get: #60A5FA; --get-soft: rgba(37,99,235,.18); --post: #4ADE80; --post-soft: rgba(22,163,74,.18);
+        --warn: #FBBF24; --warn-soft: rgba(217,119,6,.18);
+      }
+    }
+    * { box-sizing: border-box; }
+    html { scroll-behavior: smooth; }
+    body { margin: 0; background: var(--bg); color: var(--text); line-height: 1.6;
+           font-family: system-ui, -apple-system, "Segoe UI", Roboto, "Noto Sans Bengali", sans-serif; }
+    a { color: var(--brand); }
+    .layout { display: grid; grid-template-columns: 240px 1fr; max-width: 1180px; margin: 0 auto; gap: 32px; padding: 24px; }
+    nav { position: sticky; top: 24px; align-self: start; max-height: calc(100vh - 48px); overflow: auto; }
+    nav .nav-logo { display:block; height:44px; width:auto; max-width:180px; object-fit:contain; margin-bottom:10px; }
+    nav .brand { font-weight: 700; font-size: 18px; margin-bottom: 4px; }
+    nav .brand span { color: var(--brand); }
+    nav .ver { font-size: 12px; color: var(--muted); margin-bottom: 16px; }
+    nav h4 { margin: 18px 0 6px; font-size: 11px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); }
+    nav a { display: flex; align-items: center; gap: 8px; padding: 5px 8px; border-radius: 8px; color: var(--text); text-decoration: none; font-size: 14px; }
+    nav a:hover { background: var(--brand-soft); }
+    main { min-width: 0; }
+    section { background: var(--card); border: 1px solid var(--border); border-radius: 16px; padding: 24px 26px; margin-bottom: 18px; scroll-margin-top: 16px; }
+    h1 { font-size: 28px; margin: 0 0 6px; }
+    h2 { font-size: 20px; margin: 0 0 12px; display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+    h3 { font-size: 15px; margin: 20px 0 8px; }
+    p { margin: 8px 0; }
+    .lead { color: var(--muted); margin: 0; }
+    code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 13px; background: var(--brand-soft); padding: 1px 6px; border-radius: 6px; }
+    pre { background: var(--code-bg); color: var(--code-text); padding: 14px 92px 14px 16px; border-radius: 12px; overflow-x: auto; font-size: 13px; line-height: 1.55; margin: 10px 0; }
+    pre code { background: none; padding: 0; color: inherit; }
+    table { width: 100%; border-collapse: collapse; font-size: 14px; margin: 8px 0; }
+    th, td { text-align: left; padding: 8px 10px; border-bottom: 1px solid var(--border); vertical-align: top; }
+    th { color: var(--muted); font-weight: 600; font-size: 12px; text-transform: uppercase; letter-spacing: .04em; }
+    td code { white-space: nowrap; }
+    .m { display: inline-block; font-size: 12px; font-weight: 700; padding: 2px 8px; border-radius: 6px; font-family: ui-monospace, Menlo, monospace; white-space: nowrap; }
+    .GET { background: var(--get-soft); color: var(--get); }
+    .POST { background: var(--post-soft); color: var(--post); }
+    .path { font-family: ui-monospace, Menlo, monospace; font-size: 15px; font-weight: 600; }
+    .acct { border:1px solid var(--border); background:var(--card); border-radius:12px; padding:10px 12px; margin-bottom:8px; }
+    .acct-name { font-weight:700; font-size:14px; }
+    .acct-mail { color:var(--muted); font-size:12px; word-break:break-all; }
+    .acct button { margin-top:8px; background:none; border:1px solid var(--border); color:var(--text); border-radius:8px; padding:4px 10px; font-size:12px; cursor:pointer; }
+    .acct button:hover { border-color:var(--brand); color:var(--brand); }
+    .cred { display:grid; grid-template-columns:auto 1fr; gap:6px 14px; align-items:center; font-size:14px; margin:10px 0; }
+    .cred dt { color:var(--muted); }
+    .cred dd { margin:0; }
+    .ep-title { margin: 0 0 6px; font-size: 13px; font-weight: 700; color: var(--brand); text-transform: uppercase; letter-spacing: .05em; }
+    .note { background: var(--warn-soft); color: var(--warn); border-radius: 10px; padding: 10px 14px; font-size: 14px; margin: 10px 0; }
+    .req { color: var(--brand); font-weight: 700; }
+    @media (max-width: 860px) {
+      .layout { grid-template-columns: 1fr; padding: 14px; }
+      nav { position: static; max-height: none; }
+      section { padding: 18px; }
+    }
+    pre { position: relative; }
+    .copy-btn {
+      position: absolute; top: 8px; right: 8px; display: inline-flex; align-items: center; gap: 5px;
+      padding: 4px 9px; border-radius: 8px; border: 1px solid rgba(255,255,255,.18);
+      background: rgba(255,255,255,.08); color: #E5E7EB; font: 600 12px system-ui, sans-serif;
+      cursor: pointer; opacity: .75; transition: opacity .15s, background .15s;
+    }
+    pre:hover .copy-btn, .copy-btn:focus-visible { opacity: 1; }
+    .copy-btn:hover { background: rgba(255,255,255,.16); }
+    .copy-btn.done { color: #4ADE80; border-color: rgba(74,222,128,.5); opacity: 1; }
+    .copy-btn svg { width: 13px; height: 13px; }
+    @media (hover: none) { .copy-btn { opacity: 1; } }
+  </style>
+</head>
+<body>
+<div class="layout">
+  <nav>
+    <img class="nav-logo" src="{{ logo_url }}" alt="PujariGhar">
+    <div class="brand">Partner API</div>
+    <div class="ver">Version 1 · JSON over HTTPS</div>
+    <div class="acct">
+      <div class="acct-name">{{ partner.name }}</div>
+      <div class="acct-mail">{{ partner.contact_email }}</div>
+      <form method="post" action="{% url 'partner-logout' %}">{% csrf_token %}<button type="submit">Sign out</button></form>
+    </div>
+    <h4>Getting started</h4>
+    <a href="#intro">Introduction</a>
+    <a href="#auth">Authentication</a>
+    <a href="#token"><span class="m POST">POST</span> Get access token</a>
+    <a href="#format">Responses &amp; errors</a>
+    <a href="#limits">Rate limits &amp; paging</a>
+    <h4>Catalog</h4>
+    <a href="#brands"><span class="m GET">GET</span> Brands</a>
+    <a href="#categories"><span class="m GET">GET</span> Categories</a>
+    <a href="#products"><span class="m GET">GET</span> Product list</a>
+    <a href="#product"><span class="m GET">GET</span> Product details</a>
+    <h4>Orders</h4>
+    <a href="#create-order"><span class="m POST">POST</span> Place order</a>
+    <a href="#list-orders"><span class="m GET">GET</span> Order list</a>
+    <a href="#order"><span class="m GET">GET</span> Order details</a>
+    <a href="#cancel"><span class="m POST">POST</span> Cancel order</a>
+    <a href="#statuses">Order statuses</a>
+  </nav>
+
+  <main>
+    <section id="intro">
+      <h1>Partner API</h1>
+      <p class="lead">Sell PujariGhar products on your own website or app. Browse our brands, categories and products, place orders for your customers, track them, and cancel them while they're still being prepared.</p>
+      <h3>Base URL</h3>
+      <pre><code>{{ base_url }}</code></pre>
+      <h3>How orders work</h3>
+      <p>Orders you place are <b>cash on delivery</b>. We pack and deliver them to the customer address you send, and collect payment on delivery. Prices and delivery charges are the same as on <a href="{{ site_url }}">our website</a>. You can follow each order's status through this API.</p>
+      <h3>Your account</h3>
+      <dl class="cred">
+        <dt>Client ID</dt><dd><code>{{ partner.client_id }}</code></dd>
+        <dt>Client secret</dt><dd>Given to you once when your account was created. We don't store it in readable form; ask us to issue a new one if it's lost.</dd>
+        <dt>Ordering</dt><dd>{% if partner.can_order %}Enabled{% else %}Not enabled (catalog only){% endif %}</dd>
+        <dt>Rate limit</dt><dd>{{ partner.rate_limit_per_minute }} requests / minute</dd>
+      </dl>
+    </section>
+
+    <section id="auth">
+      <h2>Authentication</h2>
+      <p>The API uses <b>OAuth2 client credentials</b>:</p>
+      <ol>
+        <li>Your server sends your <b>Client ID</b> and <b>Client Secret</b> to <code>/auth/token/</code> and gets an <b>access token</b>, valid for {{ token_minutes }} minutes.</li>
+        <li>Send that token with every other request in the <code>Authorization: Bearer &lt;token&gt;</code> header.</li>
+        <li>When it expires (<code>401</code>), request a new one. Re-use the token until then; don't request one per call.</li>
+      </ol>
+      <div class="note">Keep your Client Secret on your server only, never in a browser or mobile app. If it leaks, ask us to rotate it: the old secret and every token issued with it stop working immediately.</div>
+    </section>
+
+    <section id="token">
+      <p class="ep-title">Get access token</p>
+      <h2><span class="m POST">POST</span><span class="path">/auth/token/</span></h2>
+      <p>JSON or form body. No <code>Authorization</code> header needed.</p>
+<pre><code>curl -X POST {{ base_url }}auth/token/ \
+  -H "Content-Type: application/json" \
+  -d '{
+    "grant_type": "client_credentials",
+    "client_id": "{{ partner.client_id }}",
+    "client_secret": "pgs_your_secret_here"
+  }'</code></pre>
+<pre><code>{
+  "status": "success",
+  "message": "Access token issued",
+  "data": {
+    "access_token": "eyJwIjoiYjVkZjE…",
+    "token_type": "Bearer",
+    "expires_in": {{ token_seconds }}
+  },
+  "errors": null
+}</code></pre>
+      <p>Wrong credentials return <code>401</code>. Too many attempts return <code>429</code>.</p>
+      <p>Then call any endpoint with the token:</p>
+<pre><code>curl {{ base_url }}products/ \
+  -H "Authorization: Bearer eyJwIjoi…"</code></pre>
+    </section>
+
+    <section id="format">
+      <h2>Responses &amp; errors</h2>
+      <p>Every response has the same shape:</p>
+<pre><code>{
+  "status": "success",
+  "message": "Products",
+  "data": [],
+  "errors": null,
+  "pagination": {
+    "page": 1,
+    "page_size": 20,
+    "total": 42,
+    "total_pages": 3
+  }
+}</code></pre>
+      <p><code>status</code> is <code>"success"</code> or <code>"error"</code>. <code>data</code> is an object or a list. <code>pagination</code> appears on list endpoints only. When something goes wrong, <code>errors</code> explains why:</p>
+<pre><code>{
+  "status": "error",
+  "message": "Validation failed",
+  "data": {},
+  "errors": {
+    "customer": {
+      "phone": [
+        "Enter a valid Bangladeshi mobile number (01XXXXXXXXX)."
+      ]
+    }
+  }
+}</code></pre>
+      <table>
+        <tr><th>HTTP status</th><th>Meaning</th></tr>
+        <tr><td><code>200</code> / <code>201</code></td><td>OK / order created</td></tr>
+        <tr><td><code>400</code></td><td>Invalid request: see <code>errors</code> (for example out of stock, or a missing field)</td></tr>
+        <tr><td><code>401</code></td><td>Missing, invalid or expired access token: get a new one from <code>/auth/token/</code></td></tr>
+        <tr><td><code>403</code></td><td>Your account isn't allowed to do this (for example ordering isn't enabled)</td></tr>
+        <tr><td><code>404</code></td><td>Not found (or it isn't one of your orders)</td></tr>
+        <tr><td><code>429</code></td><td>Too many requests: slow down and retry after a short wait</td></tr>
+        <tr><td><code>5xx</code></td><td>Our side: retry later. Use <code>partner_reference</code> so retrying an order is safe.</td></tr>
+      </table>
+      <p>Business errors also include Bangla and English messages in <code>errors.message_bn</code> and <code>errors.message_en</code>.</p>
+    </section>
+
+    <section id="limits">
+      <h2>Rate limits &amp; paging</h2>
+      <p>Your account may make <b>{{ partner.rate_limit_per_minute }} requests per minute</b>. Going over returns <code>429</code>.</p>
+      <p>List endpoints accept <code>page</code> (from 1) and <code>page_size</code> (default 20, max 50) and return <code>pagination</code>.</p>
+      <p>Prices are strings in Bangladeshi Taka (<code>"450.00"</code>). Times are ISO 8601 in UTC.</p>
+    </section>
+
+    <section id="brands">
+      <p class="ep-title">Brands</p>
+      <h2><span class="m GET">GET</span><span class="path">/brands/</span></h2>
+      <p>All active brands.</p>
+<pre><code>{
+  "status": "success",
+  "message": "Brands",
+  "data": [
+    {
+      "id": 1,
+      "slug": "cycle",
+      "name_bn": "সাইকেল",
+      "name_en": "Cycle",
+      "logo": "https://api.pujarighar.com/media/brands/cycle.png"
+    },
+    {
+      "id": 2,
+      "slug": "mangaldeep",
+      "name_bn": "মঙ্গলদীপ",
+      "name_en": "Mangaldeep",
+      "logo": null
+    }
+  ],
+  "errors": null
+}</code></pre>
+    </section>
+
+    <section id="categories">
+      <p class="ep-title">Categories</p>
+      <h2><span class="m GET">GET</span><span class="path">/categories/</span></h2>
+      <p>All active categories. <code>parent_id</code> is set for sub-categories.</p>
+<pre><code>{
+  "status": "success",
+  "message": "Categories",
+  "data": [
+    {
+      "id": 5,
+      "slug": "idols-figurines",
+      "name_bn": "প্রতিমা ও মূর্তি",
+      "name_en": "Idols &amp; Figurines",
+      "parent_id": null
+    },
+    {
+      "id": 8,
+      "slug": "brass-idols",
+      "name_bn": "পিতলের মূর্তি",
+      "name_en": "Brass Idols",
+      "parent_id": 5
+    }
+  ],
+  "errors": null
+}</code></pre>
+    </section>
+
+    <section id="products">
+      <p class="ep-title">Product list</p>
+      <h2><span class="m GET">GET</span><span class="path">/products/</span></h2>
+      <p>Active products, with filters. Paginated.</p>
+      <table>
+        <tr><th>Query param</th><th>Example</th><th>Description</th></tr>
+        <tr><td><code>search</code></td><td><code>diya</code></td><td>Search in Bangla/English name and SKU</td></tr>
+        <tr><td><code>category</code></td><td><code>5</code> or <code>idols-figurines</code></td><td>Category id(s) or slug(s), comma-separated</td></tr>
+        <tr><td><code>brand</code></td><td><code>1,3</code></td><td>Brand id(s), comma-separated</td></tr>
+        <tr><td><code>min_price</code> / <code>max_price</code></td><td><code>100</code></td><td>Price range (Taka)</td></tr>
+        <tr><td><code>in_stock</code></td><td><code>true</code></td><td>Only products available to order now</td></tr>
+        <tr><td><code>has_discount</code></td><td><code>true</code></td><td>Only products on discount</td></tr>
+        <tr><td><code>is_package</code></td><td><code>true</code> / <code>false</code></td><td>Only packages (bundles) / only single products</td></tr>
+        <tr><td><code>ordering</code></td><td><code>price_asc</code></td><td><code>newest</code> (default), <code>price_asc</code>, <code>price_desc</code>, <code>discount_desc</code></td></tr>
+        <tr><td><code>page</code>, <code>page_size</code></td><td><code>2</code>, <code>50</code></td><td>Paging</td></tr>
+      </table>
+      <pre><code>curl "{{ base_url }}products/?category=idols-figurines&amp;in_stock=true&amp;ordering=price_asc" \
+  -H "Authorization: Bearer $TOKEN"</code></pre>
+<pre><code>{
+  "status": "success",
+  "message": "Products",
+  "data": [
+    {
+      "id": 3,
+      "slug": "clay-diya",
+      "sku": "SKU-003",
+      "name_bn": "মাটির প্রদীপ",
+      "name_en": "Clay Diya",
+      "category": {
+        "id": 5,
+        "slug": "idols-figurines",
+        "name_bn": "প্রতিমা ও মূর্তি",
+        "name_en": "Idols &amp; Figurines"
+      },
+      "brand": {
+        "id": 1,
+        "slug": "cycle",
+        "name_bn": "সাইকেল",
+        "name_en": "Cycle"
+      },
+      "price": "20.00",
+      "original_price": "25.00",
+      "unit_bn": "পিস",
+      "unit_en": "piece",
+      "weight_kg": "0.200",
+      "is_package": false,
+      "in_stock": true,
+      "available_quantity": 97,
+      "image": "https://api.pujarighar.com/media/products/clay-diya.jpg",
+      "has_variants": false,
+      "variants": [],
+      "url": "{{ site_url }}/products/clay-diya"
+    }
+  ],
+  "errors": null,
+  "pagination": {
+    "page": 1,
+    "page_size": 20,
+    "total": 42,
+    "total_pages": 3
+  }
+}</code></pre>
+      <p><code>price</code> is what the customer pays now; <code>original_price</code> is the price before discount (the same as <code>price</code> when there is no discount).</p>
+      <h3>Variants</h3>
+      <p>Some products come in variants (colour, size, weight…). When <code>has_variants</code> is <code>true</code>, each variant has its own price and stock, and an order <b>must</b> send its <code>variant_id</code>.</p>
+<pre><code>{
+  "id": 10,
+  "slug": "brass-pancha-pradip",
+  "sku": "SKU-010",
+  "name_bn": "পিতলের পঞ্চপ্রদীপ",
+  "name_en": "Brass Pancha Pradip",
+  "category": {
+    "id": 5,
+    "slug": "idols-figurines",
+    "name_bn": "প্রতিমা ও মূর্তি",
+    "name_en": "Idols &amp; Figurines"
+  },
+  "brand": {
+    "id": 1,
+    "slug": "cycle",
+    "name_bn": "সাইকেল",
+    "name_en": "Cycle"
+  },
+  "price": "450.00",
+  "original_price": "500.00",
+  "unit_bn": "পিস",
+  "unit_en": "piece",
+  "weight_kg": "0.450",
+  "is_package": false,
+  "in_stock": true,
+  "available_quantity": 12,
+  "image": "https://api.pujarighar.com/media/products/pancha-pradip.jpg",
+  "has_variants": true,
+  "variants": [
+    {
+      "id": 12,
+      "sku": "SKU-010-S",
+      "label_bn": "ছোট",
+      "label_en": "Small",
+      "price": "450.00",
+      "original_price": "500.00",
+      "available_quantity": 8
+    },
+    {
+      "id": 13,
+      "sku": "SKU-010-L",
+      "label_bn": "বড়",
+      "label_en": "Large",
+      "price": "720.00",
+      "original_price": "800.00",
+      "available_quantity": 4
+    }
+  ],
+  "url": "{{ site_url }}/products/brass-pancha-pradip"
+}</code></pre>
+    </section>
+
+    <section id="product">
+      <p class="ep-title">Product details</p>
+      <h2><span class="m GET">GET</span><span class="path">/products/{id or slug}/</span></h2>
+      <p>One product, by numeric id or slug. Same fields as the list, plus <code>description_bn</code>, <code>description_en</code> and all <code>images</code>.</p>
+<pre><code>{
+  "status": "success",
+  "message": "Product",
+  "data": {
+    "id": 3,
+    "slug": "clay-diya",
+    "sku": "SKU-003",
+    "name_bn": "মাটির প্রদীপ",
+    "name_en": "Clay Diya",
+    "category": {
+      "id": 5,
+      "slug": "idols-figurines",
+      "name_bn": "প্রতিমা ও মূর্তি",
+      "name_en": "Idols &amp; Figurines"
+    },
+    "brand": {
+      "id": 1,
+      "slug": "cycle",
+      "name_bn": "সাইকেল",
+      "name_en": "Cycle"
+    },
+    "price": "20.00",
+    "original_price": "25.00",
+    "unit_bn": "পিস",
+    "unit_en": "piece",
+    "weight_kg": "0.200",
+    "is_package": false,
+    "in_stock": true,
+    "available_quantity": 97,
+    "image": "https://api.pujarighar.com/media/products/clay-diya.jpg",
+    "has_variants": false,
+    "variants": [],
+    "url": "{{ site_url }}/products/clay-diya",
+    "description_bn": "খাঁটি মাটির তৈরি হাতে বানানো প্রদীপ।",
+    "description_en": "Handmade diya of pure clay.",
+    "images": [
+      "https://api.pujarighar.com/media/products/clay-diya.jpg",
+      "https://api.pujarighar.com/media/products/clay-diya-2.jpg"
+    ]
+  },
+  "errors": null
+}</code></pre>
+    </section>
+
+    <section id="create-order">
+      <p class="ep-title">Place order</p>
+      <h2><span class="m POST">POST</span><span class="path">/orders/</span></h2>
+      <p>Place an order for your customer. Cash on delivery; we deliver to the address given.</p>
+      <table>
+        <tr><th>Field</th><th>Type</th><th>Description</th></tr>
+        <tr><td><code>partner_reference</code></td><td>string</td><td>Your own order id (recommended). If you send the same value again, you get the order already placed instead of a duplicate, so retries are safe. Max 100 characters.</td></tr>
+        <tr><td><code>items</code> <span class="req">*</span></td><td>array</td><td>1–50 lines</td></tr>
+        <tr><td>&nbsp;&nbsp;<code>product_id</code> <span class="req">*</span></td><td>integer</td><td>Product id</td></tr>
+        <tr><td>&nbsp;&nbsp;<code>variant_id</code></td><td>integer</td><td>Required when the product <code>has_variants</code></td></tr>
+        <tr><td>&nbsp;&nbsp;<code>quantity</code> <span class="req">*</span></td><td>integer</td><td>1–1000</td></tr>
+        <tr><td><code>customer</code> <span class="req">*</span></td><td>object</td><td>Who receives the order</td></tr>
+        <tr><td>&nbsp;&nbsp;<code>name</code> <span class="req">*</span></td><td>string</td><td>Customer name</td></tr>
+        <tr><td>&nbsp;&nbsp;<code>phone</code> <span class="req">*</span></td><td>string</td><td>Bangladeshi mobile, <code>01XXXXXXXXX</code></td></tr>
+        <tr><td>&nbsp;&nbsp;<code>address</code> <span class="req">*</span></td><td>string</td><td>Full delivery address</td></tr>
+        <tr><td>&nbsp;&nbsp;<code>district</code> <span class="req">*</span></td><td>string</td><td>District, for example <code>Dhaka</code> (sets the delivery charge)</td></tr>
+        <tr><td>&nbsp;&nbsp;<code>thana</code></td><td>string</td><td>Thana / area</td></tr>
+        <tr><td>&nbsp;&nbsp;<code>post_code</code></td><td>string</td><td>Post code</td></tr>
+        <tr><td>&nbsp;&nbsp;<code>email</code></td><td>string</td><td>Customer email</td></tr>
+        <tr><td><code>note</code></td><td>string</td><td>Delivery note for us</td></tr>
+      </table>
+<pre><code>curl -X POST {{ base_url }}orders/ \
+  -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  -d '{
+    "partner_reference": "SHOP-1001",
+    "items": [
+      { "product_id": 3, "quantity": 2 },
+      { "product_id": 10, "variant_id": 12, "quantity": 1 }
+    ],
+    "customer": {
+      "name": "Rahim Uddin", "phone": "01712345678",
+      "address": "House 12, Road 5, Mirpur 10", "district": "Dhaka", "thana": "Mirpur"
+    },
+    "note": "Call before delivery"
+  }'</code></pre>
+      <p>Returns <code>201</code> with the full order (see <a href="#order">Order details</a>). It returns <code>200</code> if an order already exists for that <code>partner_reference</code>. Stock is reserved as soon as the order is placed; if an item is out of stock you get <code>400</code> and no order is created.</p>
+    </section>
+
+    <section id="list-orders">
+      <p class="ep-title">Order list</p>
+      <h2><span class="m GET">GET</span><span class="path">/orders/</span></h2>
+      <p>Your orders, newest first. Paginated. You only ever see orders placed by your account.</p>
+      <table>
+        <tr><th>Query param</th><th>Example</th><th>Description</th></tr>
+        <tr><td><code>status</code></td><td><code>PENDING,CONFIRMED</code></td><td>One or more <a href="#statuses">statuses</a></td></tr>
+        <tr><td><code>from</code> / <code>to</code></td><td><code>2026-12-01</code></td><td>Order date range (inclusive)</td></tr>
+        <tr><td><code>page</code>, <code>page_size</code></td><td><code>1</code>, <code>20</code></td><td>Paging</td></tr>
+      </table>
+      <p>Each entry is the order summary: number, reference, status, totals and dates. Fetch one order for its items and history.</p>
+<pre><code>{
+  "status": "success",
+  "message": "Orders",
+  "data": [
+    {
+      "order_number": "ORD-29402717",
+      "partner_reference": "SHOP-1001",
+      "status": "PENDING",
+      "status_label_bn": "পেন্ডিং",
+      "status_label_en": "Pending",
+      "can_cancel": true,
+      "payment_method": "COD",
+      "payment_status": "UNPAID",
+      "subtotal": "40.00",
+      "discount_amount": "10.00",
+      "delivery_charge": "70.00",
+      "grand_total": "110.00",
+      "created_at": "2026-12-13T05:33:30+00:00",
+      "updated_at": "2026-12-13T05:33:30+00:00"
+    }
+  ],
+  "errors": null,
+  "pagination": {
+    "page": 1,
+    "page_size": 20,
+    "total": 1,
+    "total_pages": 1
+  }
+}</code></pre>
+    </section>
+
+    <section id="order">
+      <p class="ep-title">Order details</p>
+      <h2><span class="m GET">GET</span><span class="path">/orders/{order_number or partner_reference}/</span></h2>
+<pre><code>{
+  "status": "success",
+  "message": "Order",
+  "data": {
+    "order_number": "ORD-29402717",
+    "partner_reference": "SHOP-1001",
+    "status": "PENDING",
+    "status_label_bn": "পেন্ডিং",
+    "status_label_en": "Pending",
+    "can_cancel": true,
+    "payment_method": "COD",
+    "payment_status": "UNPAID",
+    "subtotal": "40.00",
+    "discount_amount": "10.00",
+    "delivery_charge": "70.00",
+    "grand_total": "110.00",
+    "created_at": "2026-12-13T05:33:30+00:00",
+    "updated_at": "2026-12-13T05:33:30+00:00",
+    "customer": {
+      "name": "Rahim Uddin",
+      "phone": "01712345678",
+      "email": "",
+      "address": "House 12, Road 5, Mirpur 10",
+      "district": "Dhaka",
+      "thana": "Mirpur",
+      "post_code": ""
+    },
+    "note": "Call before delivery",
+    "items": [
+      {
+        "product_id": 3,
+        "variant_id": null,
+        "name_bn": "মাটির প্রদীপ",
+        "name_en": "Clay Diya",
+        "variant_label_bn": "",
+        "variant_label_en": "",
+        "unit_price": "20.00",
+        "quantity": 2,
+        "line_total": "40.00"
+      }
+    ],
+    "status_history": [
+      {
+        "status": "PENDING",
+        "label_bn": "পেন্ডিং",
+        "label_en": "Pending",
+        "at": "2026-12-13T05:33:30+00:00"
+      }
+    ]
+  },
+  "errors": null
+}</code></pre>
+      <p><code>grand_total</code> is the amount collected from the customer on delivery.</p>
+    </section>
+
+    <section id="cancel">
+      <p class="ep-title">Cancel order</p>
+      <h2><span class="m POST">POST</span><span class="path">/orders/{order_number or partner_reference}/cancel/</span></h2>
+      <p>Cancel an order. Allowed only while it is <code>PENDING</code> or <code>CONFIRMED</code> (<code>can_cancel</code> is <code>true</code>). After it's packed, contact us instead. Cancelling an already cancelled order just returns it.</p>
+<pre><code>curl -X POST {{ base_url }}orders/SHOP-1001/cancel/ \
+  -H "Authorization: Bearer $TOKEN" -H "Content-Type: application/json" \
+  -d '{ "reason": "Customer changed their mind" }'</code></pre>
+      <p><code>reason</code> is optional (max 300 characters). Returns the updated order.</p>
+<pre><code>{
+  "status": "success",
+  "message": "Order cancelled",
+  "data": {
+    "order_number": "ORD-29402717",
+    "partner_reference": "SHOP-1001",
+    "status": "CANCELLED",
+    "status_label_bn": "বাতিল",
+    "status_label_en": "Cancelled",
+    "can_cancel": false,
+    "payment_method": "COD",
+    "payment_status": "UNPAID",
+    "subtotal": "40.00",
+    "discount_amount": "10.00",
+    "delivery_charge": "70.00",
+    "grand_total": "110.00",
+    "created_at": "2026-12-13T05:33:30+00:00",
+    "updated_at": "2026-12-13T06:10:02+00:00",
+    "customer": {
+      "name": "Rahim Uddin",
+      "phone": "01712345678",
+      "email": "",
+      "address": "House 12, Road 5, Mirpur 10",
+      "district": "Dhaka",
+      "thana": "Mirpur",
+      "post_code": ""
+    },
+    "note": "Call before delivery",
+    "items": [
+      {
+        "product_id": 3,
+        "variant_id": null,
+        "name_bn": "মাটির প্রদীপ",
+        "name_en": "Clay Diya",
+        "variant_label_bn": "",
+        "variant_label_en": "",
+        "unit_price": "20.00",
+        "quantity": 2,
+        "line_total": "40.00"
+      }
+    ],
+    "status_history": [
+      {
+        "status": "PENDING",
+        "label_bn": "পেন্ডিং",
+        "label_en": "Pending",
+        "at": "2026-12-13T05:33:30+00:00"
+      },
+      {
+        "status": "CANCELLED",
+        "label_bn": "বাতিল",
+        "label_en": "Cancelled",
+        "at": "2026-12-13T06:10:02+00:00"
+      }
+    ]
+  },
+  "errors": null
+}</code></pre>
+    </section>
+
+    <section id="statuses">
+      <h2>Order statuses</h2>
+      <table>
+        <tr><th>Status</th><th>Meaning</th><th>Cancel?</th></tr>
+        <tr><td><code>PENDING</code></td><td>Received, waiting for confirmation</td><td>✅</td></tr>
+        <tr><td><code>CONFIRMED</code></td><td>Confirmed by PujariGhar</td><td>✅</td></tr>
+        <tr><td><code>PACKED</code></td><td>Packed and ready to hand over</td><td>—</td></tr>
+        <tr><td><code>ASSIGNED</code></td><td>Handed to a delivery partner</td><td>—</td></tr>
+        <tr><td><code>PICKED</code></td><td>Picked up by the courier</td><td>—</td></tr>
+        <tr><td><code>ON_THE_WAY</code></td><td>In transit</td><td>—</td></tr>
+        <tr><td><code>RIDER_ASSIGNED</code></td><td>Out for delivery with a rider</td><td>—</td></tr>
+        <tr><td><code>DELIVERED</code></td><td>Delivered and paid</td><td>—</td></tr>
+        <tr><td><code>PARTIALLY_DELIVERED</code></td><td>Some items delivered, the rest returned</td><td>—</td></tr>
+        <tr><td><code>RETURNED</code></td><td>Delivery failed or refused; returned to us</td><td>—</td></tr>
+        <tr><td><code>EXCHANGED</code></td><td>Exchanged for another order</td><td>—</td></tr>
+        <tr><td><code>CANCELLED</code></td><td>Cancelled</td><td>—</td></tr>
+      </table>
+      <p>New statuses may be added in future. Treat unknown values as "in progress".</p>
+    </section>
+
+    <p style="color:var(--muted);font-size:12px;text-align:center">© {{ year }} PujariGhar · <a href="/">API status</a></p>
+  </main>
+</div>
+<script>
+(function () {
+  var COPY = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>';
+  var DONE = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>';
+  function copyText(text) {
+    if (navigator.clipboard && window.isSecureContext) return navigator.clipboard.writeText(text);
+    var ta = document.createElement('textarea');
+    ta.value = text; ta.style.position = 'fixed'; ta.style.opacity = '0';
+    document.body.appendChild(ta); ta.select();
+    try { document.execCommand('copy'); } finally { document.body.removeChild(ta); }
+    return Promise.resolve();
+  }
+  document.querySelectorAll('pre').forEach(function (pre) {
+    var code = pre.querySelector('code') || pre;
+    var btn = document.createElement('button');
+    btn.type = 'button'; btn.className = 'copy-btn'; btn.setAttribute('aria-label', 'Copy code');
+    btn.innerHTML = COPY + '<span>Copy</span>';
+    btn.addEventListener('click', function () {
+      copyText(code.innerText.replace(/\n$/, '')).then(function () {
+        btn.classList.add('done'); btn.innerHTML = DONE + '<span>Copied</span>';
+        setTimeout(function () { btn.classList.remove('done'); btn.innerHTML = COPY + '<span>Copy</span>'; }, 1800);
+      });
+    });
+    pre.appendChild(btn);
+  });
+})();
+</script>
+</body>
+</html>
