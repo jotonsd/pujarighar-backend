@@ -109,6 +109,11 @@ class HealthMetricsMiddleware:
         return response
 
 
+def _has_row(now) -> bool:
+    from api.models import ApiHealthMinute
+    return ApiHealthMinute.objects.filter(minute=_minute(now)).exists()
+
+
 def daily_health(days: int = 30) -> dict:
     """Per-day health for the last `days` local (Asia/Dhaka) days, oldest
     first. Days before tracking began are `has_data: False`, never "down"."""
@@ -137,7 +142,9 @@ def daily_health(days: int = 30) -> dict:
     for i in range(days):
         day = start_day + timedelta(days=i)
         day_start = datetime.combine(day, datetime.min.time(), tzinfo=tz)
-        day_end = min(day_start + timedelta(days=1), _minute(now))
+        # Include the minute in progress: this process is serving the request,
+        # so the server is up right now (its heartbeat row may not be written yet).
+        day_end = min(day_start + timedelta(days=1), _minute(now) + timedelta(minutes=1))
         if first:
             day_start = max(day_start, _minute(first.astimezone(tz)))
         span = int((day_end - day_start).total_seconds() // 60)
@@ -145,7 +152,8 @@ def daily_health(days: int = 30) -> dict:
         if not first or span <= 0:
             out.append({'date': day.isoformat(), 'has_data': False})
             continue
-        up = min(r['up'] if r else 0, span)
+        up = (r['up'] if r else 0) + (1 if day == today and day_end > _minute(now) and not _has_row(now) else 0)
+        up = min(up, span)
         req = (r['req'] or 0) if r else 0
         e5 = (r['e5'] or 0) if r else 0
         ms = (r['ms'] or 0) if r else 0
@@ -168,5 +176,5 @@ def daily_health(days: int = 30) -> dict:
         'avg_ms': round(tot_ms / tot_req) if tot_req else None,
         'tracking_since': first.isoformat() if first else None,
     }
-    cache.set(cache_key, data, 60)
+    cache.set(cache_key, data, 30)
     return data
