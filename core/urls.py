@@ -2,9 +2,11 @@ from django.urls import path, include
 from django.conf import settings
 from django.conf.urls.static import static
 
+from api.views.home_views import api_home
 from api.views.short_link_views import resolve_short_link
 
 urlpatterns = [
+    path('', api_home, name='api-home'),
     path('api/', include('api.urls')),
     path('t/<str:code>/', resolve_short_link, name='short-link'),
 ]

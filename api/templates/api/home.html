@@ -1,0 +1,93 @@
+<!DOCTYPE html>
+<html lang="bn">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex, nofollow">
+  <title>PujariGhar API</title>
+  <style>
+    :root {
+      --bg: #FFF8F1; --card: #FFFFFF; --text: #1F2937; --muted: #6B7280;
+      --border: #F3E4D6; --brand: #E8501B; --brand-soft: #FDEBE3;
+      --ok: #16A34A; --ok-soft: #DCFCE7; --bad: #DC2626; --bad-soft: #FEE2E2;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #111827; --card: #1F2937; --text: #F3F4F6; --muted: #9CA3AF;
+        --border: #374151; --brand: #F97316; --brand-soft: rgba(249,115,22,.15);
+        --ok: #4ADE80; --ok-soft: rgba(22,163,74,.18); --bad: #F87171; --bad-soft: rgba(220,38,38,.18);
+      }
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0; min-height: 100vh; display: flex; align-items: center; justify-content: center;
+      padding: 24px; background: var(--bg); color: var(--text);
+      font-family: "Hind Siliguri", "Noto Sans Bengali", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    }
+    .card {
+      width: 100%; max-width: 440px; background: var(--card); border: 1px solid var(--border);
+      border-radius: 20px; padding: 32px 28px; box-shadow: 0 10px 30px rgba(0,0,0,.06); text-align: center;
+    }
+    .logo {
+      width: 64px; height: 64px; margin: 0 auto 16px; border-radius: 18px; background: var(--brand-soft);
+      display: flex; align-items: center; justify-content: center; font-size: 32px;
+    }
+    h1 { margin: 0; font-size: 22px; font-weight: 700; }
+    h1 span { color: var(--brand); }
+    .sub { margin: 6px 0 24px; color: var(--muted); font-size: 14px; }
+    .status {
+      display: inline-flex; align-items: center; gap: 8px; padding: 8px 14px; border-radius: 999px;
+      font-size: 14px; font-weight: 600; white-space: nowrap;
+    }
+    .status.ok { background: var(--ok-soft); color: var(--ok); }
+    .status.bad { background: var(--bad-soft); color: var(--bad); }
+    .dot { width: 8px; height: 8px; border-radius: 50%; background: currentColor; position: relative; }
+    .ok .dot::after {
+      content: ""; position: absolute; inset: 0; border-radius: 50%; background: currentColor;
+      animation: ping 1.6s ease-out infinite;
+    }
+    @keyframes ping { to { transform: scale(2.6); opacity: 0; } }
+    .rows { margin: 24px 0 0; border-top: 1px solid var(--border); text-align: left; }
+    .row { display: flex; justify-content: space-between; gap: 12px; padding: 12px 2px; border-bottom: 1px solid var(--border); font-size: 14px; }
+    .row dt { color: var(--muted); }
+    .row dd { margin: 0; font-weight: 600; }
+    .btn {
+      display: inline-block; margin-top: 24px; padding: 11px 22px; border-radius: 12px;
+      background: var(--brand); color: #fff; text-decoration: none; font-weight: 600; font-size: 14px;
+    }
+    .btn:hover { filter: brightness(1.08); }
+    footer { margin-top: 20px; color: var(--muted); font-size: 12px; }
+  </style>
+</head>
+<body>
+  <main class="card">
+    <div class="logo" aria-hidden="true">🪔</div>
+    <h1>পূজারী<span>ঘর</span> API</h1>
+    <p class="sub">PujariGhar backend service</p>
+
+    {% if db_ok %}
+      <span class="status ok"><span class="dot"></span>সার্ভার চালু আছে · All systems running</span>
+    {% else %}
+      <span class="status bad"><span class="dot"></span>সমস্যা হচ্ছে · Service degraded</span>
+    {% endif %}
+
+    <dl class="rows">
+      <div class="row">
+        <dt>API</dt>
+        <dd>চালু · Online</dd>
+      </div>
+      <div class="row">
+        <dt>ডাটাবেস · Database</dt>
+        <dd>{% if db_ok %}সংযুক্ত · {{ db_ms }} ms{% else %}সংযোগ নেই · Unreachable{% endif %}</dd>
+      </div>
+      <div class="row">
+        <dt>সার্ভার সময় · Server time</dt>
+        <dd>{{ now|date:"d M Y, h:i A" }}</dd>
+      </div>
+    </dl>
+
+    <a class="btn" href="{{ site_url }}">ওয়েবসাইটে যান · Visit website →</a>
+    <footer>© {{ year }} PujariGhar</footer>
+  </main>
+</body>
+</html>
