@@ -24,6 +24,8 @@ from api.services.telegram_service import send_telegram_message
 # stored zone to recompute from later, so this is re-derived the same way.
 _DHAKA_DISTRICTS = {'dhaka', 'ঢাকা'}
 
+from api.partner_api.commission import sync_commission
+
 logger = logging.getLogger(__name__)
 
 
@@ -405,6 +407,7 @@ class OrderService:
             self._create_cashback_earned_journal(order, cb, user)
         # Credit referral bonus to referrer (one-time per referred user)
         self._process_referral_bonus(order, user)
+        sync_commission(order, user)
         return order
 
     @transaction.atomic
@@ -892,6 +895,7 @@ class OrderService:
         # returned slice, applied consistently to a full return too.
         self._reverse_cashback(order, user)
         self._reverse_referral_bonus(order, user)
+        sync_commission(order, user)
         return order
 
     @transaction.atomic
@@ -982,6 +986,7 @@ class OrderService:
             f'Order {order.order_number} partially delivered by {user.email} '
             f'(returned value ৳{returned_value}, from {"DELIVERED" if came_from_delivered else "ON_THE_WAY"})'
         )
+        sync_commission(order, user)
         return order
 
     @transaction.atomic
@@ -1015,6 +1020,7 @@ class OrderService:
         if cb_used > 0 and not order.is_guest and order.customer_id:
             order.customer.profile.cashback_balance = F('cashback_balance') + cb_used
             order.customer.profile.save(update_fields=['cashback_balance'])
+        sync_commission(order, user)
         return order
 
     # ── private ───────────────────────────────────────────────────────────────

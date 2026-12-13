@@ -37,7 +37,10 @@ class PartnerApiService:
         try:
             with transaction.atomic():
                 order = GuestCheckoutService().checkout(checkout_data, partner_name=partner.name)
-                link = ApiPartnerOrder.objects.create(partner=partner, order=order, partner_reference=reference)
+                link = ApiPartnerOrder.objects.create(
+                    partner=partner, order=order, partner_reference=reference,
+                    commission_percent=partner.commission_percent,
+                )
                 OrderStatusLog.objects.filter(order=order, to_status='PENDING').update(
                     changed_by=partner_bot_user(partner),
                     note_bn=f'API পার্টনার {partner.name} এর মাধ্যমে অর্ডার',

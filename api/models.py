@@ -1301,6 +1301,8 @@ class JournalEntry(models.Model):
         ('LOAN_RECEIVED',    'ঋণ গ্রহণ'),
         ('LOAN_INTEREST',    'সুদ পরিশোধ'),
         ('LOAN_PRINCIPAL',   'ঋণ পরিশোধ'),
+        ('PARTNER_COMMISSION', 'API পার্টনার কমিশন'),
+        ('PARTNER_PAYOUT',     'API পার্টনার কমিশন পরিশোধ'),
     ])
     # Generic reference to whatever this entry is about — order id, movement
     # id, payment id, etc. depending on reference_type. Not a real FK: the
@@ -2316,6 +2318,10 @@ class ApiPartner(BaseModel):
     is_active      = models.BooleanField(default=True)
     can_order      = models.BooleanField(default=True)
     rate_limit_per_minute = models.PositiveIntegerField(default=60)
+    # % of each DELIVERED order's product subtotal (excl. delivery charge)
+    # the partner earns. Snapshotted onto ApiPartnerOrder at order time, so
+    # changing it later never re-prices orders already placed.
+    commission_percent = models.DecimalField(max_digits=5, decimal_places=2, default=0)
     notes          = models.TextField(blank=True, default='')
     last_used_at   = models.DateTimeField(null=True, blank=True)
     created_by     = models.ForeignKey(User, null=True, blank=True, on_delete=models.SET_NULL, related_name='+')
@@ -2347,6 +2353,13 @@ class ApiPartnerOrder(BaseModel):
     partner           = models.ForeignKey(ApiPartner, on_delete=models.PROTECT, related_name='orders')
     order             = models.OneToOneField(SalesOrder, on_delete=models.CASCADE, related_name='partner_link')
     partner_reference = models.CharField(max_length=100, null=True, blank=True)
+    # Commission — see api/partner_api/commission.py. commission_percent is
+    # the partner's rate when the order was placed; commission_amount is what
+    # is currently BOOKED (journaled) as earned: 0 until delivered, back to 0
+    # if returned/cancelled.
+    commission_percent = models.DecimalField(max_digits=5, decimal_places=2, default=0)
+    commission_amount  = models.DecimalField(max_digits=12, decimal_places=2, default=0)
+    commission_earned_at = models.DateTimeField(null=True, blank=True)
 
     class Meta:
         ordering = ['-created_at']
@@ -2359,3 +2372,24 @@ class ApiPartnerOrder(BaseModel):
 
     def __str__(self):
         return f'{self.partner.name} → {self.order.order_number}'
+
+
+class ApiPartnerPayout(BaseModel):
+    """Commission paid out to an API partner. Posting it settles the
+    Partner Commission Payable account (Dr 2270 / Cr cash or bank)."""
+    METHOD_CHOICES = [
+        ('CASH', 'নগদ'), ('BANK', 'ব্যাংক'), ('BKASH', 'বিকাশ'), ('NAGAD', 'নগদ (মোবাইল)'), ('OTHER', 'অন্যান্য'),
+    ]
+    partner    = models.ForeignKey(ApiPartner, on_delete=models.PROTECT, related_name='payouts')
+    amount     = models.DecimalField(max_digits=12, decimal_places=2)
+    paid_on    = models.DateField()
+    method     = models.CharField(max_length=10, choices=METHOD_CHOICES, default='CASH')
+    reference  = models.CharField(max_length=100, blank=True, default='')
+    note       = models.TextField(blank=True, default='')
+    created_by = models.ForeignKey(User, null=True, blank=True, on_delete=models.SET_NULL, related_name='+')
+
+    class Meta:
+        ordering = ['-paid_on', '-created_at']
+
+    def __str__(self):
+        return f'{self.partner.name} — ৳{self.amount} ({self.paid_on})'

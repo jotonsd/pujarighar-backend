@@ -221,3 +221,4 @@ def cancel_order(request, key: str):
         return _error(e)
     return ApiResponse(message='Order cancelled', data=order_data(_find_order(request.auth, key)))
 
+
