@@ -103,6 +103,9 @@ CHANNEL_LAYERS = {
 
 MIDDLEWARE = [
     'django.middleware.security.SecurityMiddleware',
+    # Request counters + per-minute heartbeat for the API home page's
+    # 30-day uptime graph (api/health.py). First so it times the whole chain.
+    'api.health.HealthMetricsMiddleware',
     # Compresses every text response (JSON/HTML/CSS/JS) — Django's documented
     # placement is right after SecurityMiddleware, near the top.
     'django.middleware.gzip.GZipMiddleware',

@@ -2393,3 +2393,19 @@ class ApiPartnerPayout(BaseModel):
 
     def __str__(self):
         return f'{self.partner.name} — ৳{self.amount} ({self.paid_on})'
+
+
+# ─── Service health (API home page status graph) ─────────────────────────────
+
+class ApiHealthMinute(models.Model):
+    """One row per minute the API process was alive (written by the
+    heartbeat thread in api/health.py) plus that minute's request counters.
+    A missing minute = the server was down. Pruned after 90 days."""
+    minute      = models.DateTimeField(unique=True)  # UTC, truncated to the minute
+    requests    = models.PositiveIntegerField(default=0)
+    errors_4xx  = models.PositiveIntegerField(default=0)
+    errors_5xx  = models.PositiveIntegerField(default=0)
+    total_ms    = models.BigIntegerField(default=0)
+
+    class Meta:
+        ordering = ['-minute']

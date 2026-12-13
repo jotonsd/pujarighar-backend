@@ -8,30 +8,35 @@
   <style>
     :root {
       --bg: #FFF8F1; --card: #FFFFFF; --text: #1F2937; --muted: #6B7280;
-      --border: #F3E4D6; --brand: #E8501B; --brand-soft: #FDEBE3;
+      --border: #F3E4D6; --grid: #EFE6DC; --brand: #E8501B; --brand-soft: #FDEBE3;
       --ok: #16A34A; --ok-soft: #DCFCE7; --bad: #DC2626; --bad-soft: #FEE2E2;
+      /* chart colors: status palette (good/warning/critical) + one sequential blue */
+      --s-good: #0aac23; --s-warn: #fbb315; --s-crit: #dc3c3d; --s-none: #E5DED6;
+      --series: #2370cd; --tip-bg: #1F2937; --tip-text: #F9FAFB;
     }
     @media (prefers-color-scheme: dark) {
       :root {
         --bg: #111827; --card: #1F2937; --text: #F3F4F6; --muted: #9CA3AF;
-        --border: #374151; --brand: #F97316; --brand-soft: rgba(249,115,22,.15);
+        --border: #374151; --grid: #2F3A4A; --brand: #F97316; --brand-soft: rgba(249,115,22,.15);
         --ok: #4ADE80; --ok-soft: rgba(22,163,74,.18); --bad: #F87171; --bad-soft: rgba(220,38,38,.18);
+        --s-none: #3B4556; --series: #338ced; --tip-bg: #F9FAFB; --tip-text: #111827;
       }
     }
     * { box-sizing: border-box; }
     body {
       margin: 0; min-height: 100vh; display: flex; align-items: center; justify-content: center;
-      padding: 24px; background: var(--bg); color: var(--text);
+      padding: 24px 16px; background: var(--bg); color: var(--text);
       font-family: "Hind Siliguri", "Noto Sans Bengali", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
     }
     .card {
-      width: 100%; max-width: 440px; background: var(--card); border: 1px solid var(--border);
-      border-radius: 20px; padding: 32px 28px; box-shadow: 0 10px 30px rgba(0,0,0,.06); text-align: center;
+      width: 100%; max-width: 680px; background: var(--card); border: 1px solid var(--border);
+      border-radius: 20px; padding: 32px 28px; box-shadow: 0 10px 30px rgba(0,0,0,.06);
     }
+    .head { text-align: center; }
     .logo { display:block; margin:0 auto 16px; height:56px; width:auto; max-width:200px; object-fit:contain; }
     h1 { margin: 0; font-size: 22px; font-weight: 700; }
     h1 span { color: var(--brand); }
-    .sub { margin: 6px 0 24px; color: var(--muted); font-size: 14px; }
+    .sub { margin: 6px 0 20px; color: var(--muted); font-size: 14px; }
     .status {
       display: inline-flex; align-items: center; gap: 8px; padding: 8px 14px; border-radius: 999px;
       font-size: 14px; font-weight: 600; white-space: nowrap;
@@ -44,48 +49,240 @@
       animation: ping 1.6s ease-out infinite;
     }
     @keyframes ping { to { transform: scale(2.6); opacity: 0; } }
-    .rows { margin: 24px 0 0; border-top: 1px solid var(--border); text-align: left; }
+    .rows { margin: 24px 0 0; border-top: 1px solid var(--border); }
     .row { display: flex; justify-content: space-between; gap: 12px; padding: 12px 2px; border-bottom: 1px solid var(--border); font-size: 14px; }
     .row dt { color: var(--muted); }
-    .row dd { margin: 0; font-weight: 600; }
+    .row dd { margin: 0; font-weight: 600; text-align: right; }
+    #clock { font-variant-numeric: tabular-nums; }
+    .clock-date { display:block; font-weight: 500; color: var(--muted); font-size: 12px; }
+
+    h2 { font-size: 15px; margin: 28px 0 4px; display: flex; justify-content: space-between; align-items: baseline; gap: 8px; flex-wrap: wrap; }
+    h2 small { font-weight: 500; color: var(--muted); font-size: 12px; }
+    .tiles { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin-top: 12px; }
+    .tile { border: 1px solid var(--border); border-radius: 12px; padding: 10px 12px; }
+    .tile b { display: block; font-size: 18px; font-variant-numeric: tabular-nums; }
+    .tile span { font-size: 11px; color: var(--muted); }
+
+    .chart-label { font-size: 12px; color: var(--muted); margin: 18px 0 6px; display:flex; justify-content:space-between; }
+    .strip, .bars { display: flex; gap: 2px; }
+    .strip { height: 34px; }
+    .bars { align-items: flex-end; border-bottom: 1px solid var(--grid); }
+    .bars.req { height: 80px; }
+    .bars.err { height: 44px; }
+    .cell { flex: 1; min-width: 0; position: relative; outline: none; cursor: default; display: flex; align-items: flex-end; height: 100%; }
+    .cell > i { display: block; width: 100%; border-radius: 4px 4px 0 0; }
+    .strip .cell > i { height: 100%; border-radius: 4px; }
+    .cell:hover > i, .cell:focus-visible > i { filter: brightness(.88); }
+    .cell:focus-visible { box-shadow: 0 0 0 2px var(--brand); border-radius: 4px; }
+    .axis { display: flex; justify-content: space-between; font-size: 11px; color: var(--muted); margin-top: 4px; }
+    .legend { display: flex; flex-wrap: wrap; gap: 6px 14px; font-size: 12px; color: var(--muted); margin-top: 8px; }
+    .legend span { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
+    .legend i { width: 10px; height: 10px; border-radius: 3px; display: inline-block; }
+    .note { font-size: 12px; color: var(--muted); margin: 10px 0 0; }
+    details { margin-top: 14px; font-size: 13px; }
+    summary { cursor: pointer; color: var(--brand); font-weight: 600; }
+    table { width: 100%; border-collapse: collapse; margin-top: 8px; font-size: 12px; font-variant-numeric: tabular-nums; }
+    th, td { padding: 6px 4px; border-bottom: 1px solid var(--border); text-align: right; white-space: nowrap; }
+    th:first-child, td:first-child { text-align: left; }
+    th { color: var(--muted); font-weight: 600; }
+    #tip {
+      position: fixed; z-index: 10; pointer-events: none; background: var(--tip-bg); color: var(--tip-text);
+      font-size: 12px; line-height: 1.5; padding: 8px 10px; border-radius: 10px; box-shadow: 0 8px 24px rgba(0,0,0,.2);
+      opacity: 0; transition: opacity .1s; max-width: 220px;
+    }
+    #tip b { display: block; margin-bottom: 2px; }
     .btn {
       display: inline-block; margin-top: 24px; padding: 11px 22px; border-radius: 12px;
       background: var(--brand); color: #fff; text-decoration: none; font-weight: 600; font-size: 14px;
     }
     .btn:hover { filter: brightness(1.08); }
+    .foot { text-align: center; }
     footer { margin-top: 20px; color: var(--muted); font-size: 12px; }
+    @media (max-width: 560px) {
+      .card { padding: 24px 18px; }
+      .tiles { grid-template-columns: repeat(2, 1fr); }
+      .strip, .bars { gap: 1px; }
+    }
   </style>
 </head>
 <body>
   <main class="card">
-    <img class="logo" src="{{ logo_url }}" alt="PujariGhar">
-    <h1>পূজারী<span>ঘর</span> API</h1>
-    <p class="sub">PujariGhar backend service</p>
-
-    {% if db_ok %}
-      <span class="status ok"><span class="dot"></span>সার্ভার চালু আছে · All systems running</span>
-    {% else %}
-      <span class="status bad"><span class="dot"></span>সমস্যা হচ্ছে · Service degraded</span>
-    {% endif %}
+    <div class="head">
+      <img class="logo" src="{{ logo_url }}" alt="PujariGhar">
+      <h1>পূজারী<span>ঘর</span> API</h1>
+      <p class="sub">PujariGhar backend service</p>
+      {% if db_ok %}
+        <span class="status ok"><span class="dot"></span>সার্ভার চালু আছে · All systems running</span>
+      {% else %}
+        <span class="status bad"><span class="dot"></span>সমস্যা হচ্ছে · Service degraded</span>
+      {% endif %}
+    </div>
 
     <dl class="rows">
-      <div class="row">
-        <dt>API</dt>
-        <dd>চালু · Online</dd>
-      </div>
+      <div class="row"><dt>API</dt><dd>চালু · Online</dd></div>
       <div class="row">
         <dt>ডাটাবেস · Database</dt>
         <dd>{% if db_ok %}সংযুক্ত · {{ db_ms }} ms{% else %}সংযোগ নেই · Unreachable{% endif %}</dd>
       </div>
       <div class="row">
         <dt>সার্ভার সময় · Server time</dt>
-        <dd>{{ now|date:"d M Y, h:i A" }}</dd>
+        <dd><span id="clock">{{ now|date:"h:i:s A" }}</span><span class="clock-date" id="clock-date">{{ now|date:"l, j F Y" }}</span></dd>
+      </div>
+      <div class="row">
+        <dt>শেষ রিস্টার্ট · Last restart</dt>
+        <dd id="started">{{ started_at|date:"d M Y, h:i A" }}</dd>
       </div>
     </dl>
 
-    <a class="btn" href="{{ site_url }}">ওয়েবসাইটে যান · Visit website →</a>
-    <p style="margin:14px 0 0;font-size:13px"><a href="/api/partner/v1/docs/" style="color:var(--brand)">পার্টনার API ডকুমেন্টেশন · Partner API docs</a></p>
-    <footer>© {{ year }} PujariGhar</footer>
+    <h2>গত ৩০ দিন · Last 30 days <small id="since"></small></h2>
+    <div class="tiles">
+      <div class="tile"><b id="t-up">—</b><span>আপটাইম · Uptime</span></div>
+      <div class="tile"><b id="t-req">—</b><span>রিকোয়েস্ট · Requests</span></div>
+      <div class="tile"><b id="t-err">—</b><span>সার্ভার এরর · Server errors</span></div>
+      <div class="tile"><b id="t-ms">—</b><span>গড় রেসপন্স · Avg response</span></div>
+    </div>
+
+    <div class="chart-label"><span>আপটাইম · Uptime</span></div>
+    <div class="strip" id="c-up" role="list" aria-label="Daily uptime, last 30 days"></div>
+    <div class="axis"><span>৩০ দিন আগে</span><span>আজ · Today</span></div>
+    <div class="legend">
+      <span><i style="background:var(--s-good)"></i>≥ ৯৯.৯% চালু</span>
+      <span><i style="background:var(--s-warn)"></i>৯৯–৯৯.৯% আংশিক বিঘ্ন</span>
+      <span><i style="background:var(--s-crit)"></i>&lt; ৯৯% বিঘ্ন</span>
+      <span><i style="background:var(--s-none)"></i>তথ্য নেই · No data</span>
+    </div>
+
+    <div class="chart-label"><span>রিকোয়েস্ট / দিন · Requests per day</span><span id="max-req"></span></div>
+    <div class="bars req" id="c-req" role="list" aria-label="Requests per day"></div>
+
+    <div class="chart-label"><span>সার্ভার এরর (5xx) / দিন · Server errors per day</span><span id="max-err"></span></div>
+    <div class="bars err" id="c-err" role="list" aria-label="Server errors per day"></div>
+    <div class="axis"><span>৩০ দিন আগে</span><span>আজ · Today</span></div>
+
+    <p class="note" id="note"></p>
+
+    <details>
+      <summary>টেবিল দেখুন · View as table</summary>
+      <table id="tbl">
+        <thead><tr><th>তারিখ · Date</th><th>আপটাইম</th><th>রিকোয়েস্ট</th><th>5xx</th><th>4xx</th><th>গড় ms</th></tr></thead>
+        <tbody></tbody>
+      </table>
+    </details>
+
+    <div class="foot">
+      <a class="btn" href="{{ site_url }}">ওয়েবসাইটে যান · Visit website →</a>
+      <p style="margin:14px 0 0;font-size:13px"><a href="/api/partner/v1/docs/" style="color:var(--brand)">পার্টনার API ডকুমেন্টেশন · Partner API docs</a></p>
+      <footer>© {{ year }} PujariGhar</footer>
+    </div>
   </main>
+  <div id="tip" role="tooltip"></div>
+
+  {{ health|json_script:"health-data" }}
+  <script>
+  (function () {
+    var TZ = 'Asia/Dhaka';
+    var bn = function (n, opts) { return new Intl.NumberFormat('bn-BD', opts).format(n); };
+
+    // ── Live clock: server time, ticking every second ──────────────────────
+    var offset = {{ server_epoch_ms }} - Date.now();
+    var tfmt = new Intl.DateTimeFormat('bn-BD', { timeZone: TZ, hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: true });
+    var dfmt = new Intl.DateTimeFormat('bn-BD', { timeZone: TZ, weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' });
+    var clock = document.getElementById('clock'), cdate = document.getElementById('clock-date');
+    function tick() {
+      var now = new Date(Date.now() + offset);
+      clock.textContent = tfmt.format(now);
+      cdate.textContent = dfmt.format(now);
+      setTimeout(tick, 1000 - (now.getMilliseconds()));
+    }
+    tick();
+
+    // ── 30-day health ──────────────────────────────────────────────────────
+    var H = JSON.parse(document.getElementById('health-data').textContent);
+    var days = H.days;
+    var dayFmt = new Intl.DateTimeFormat('bn-BD', { day: 'numeric', month: 'short', timeZone: 'UTC' });
+    function dlabel(iso) { return dayFmt.format(new Date(iso + 'T00:00:00Z')); }
+    function pct(v) { return v == null ? '—' : bn(v, { maximumFractionDigits: 2 }) + '%'; }
+
+    document.getElementById('t-up').textContent = pct(H.uptime);
+    document.getElementById('t-req').textContent = H.requests ? bn(H.requests) : '—';
+    document.getElementById('t-err').textContent = pct(H.error_rate);
+    document.getElementById('t-ms').textContent = H.avg_ms == null ? '—' : bn(H.avg_ms) + ' ms';
+    if (H.tracking_since) {
+      document.getElementById('since').textContent = 'ট্র্যাকিং শুরু ' + new Intl.DateTimeFormat('bn-BD', { timeZone: TZ, day: 'numeric', month: 'short', year: 'numeric' }).format(new Date(H.tracking_since));
+    }
+    var noData = days.filter(function (d) { return !d.has_data; }).length;
+    document.getElementById('note').textContent = noData
+      ? 'ধূসর দিনগুলোতে তখনো ট্র্যাকিং চালু ছিল না — সেগুলো বন্ধ থাকা বোঝায় না। · Grey days are before tracking started, not downtime.'
+      : '';
+
+    function statusColor(d) {
+      if (!d.has_data) return 'var(--s-none)';
+      if (d.uptime >= 99.9) return 'var(--s-good)';
+      if (d.uptime >= 99) return 'var(--s-warn)';
+      return 'var(--s-crit)';
+    }
+    function statusLabel(d) {
+      if (!d.has_data) return 'তথ্য নেই · No data';
+      if (d.uptime >= 99.9) return 'চালু · Operational';
+      if (d.uptime >= 99) return 'আংশিক বিঘ্ন · Minor disruption';
+      return 'বিঘ্ন · Disruption';
+    }
+    function tipHtml(d) {
+      if (!d.has_data) return '<b>' + dlabel(d.date) + '</b>তথ্য নেই · No data';
+      var down = d.down_minutes ? ' (' + bn(d.down_minutes) + ' মিনিট বন্ধ)' : '';
+      return '<b>' + dlabel(d.date) + ' — ' + statusLabel(d) + '</b>'
+        + 'আপটাইম: ' + pct(d.uptime) + down + '<br>'
+        + 'রিকোয়েস্ট: ' + bn(d.requests) + '<br>'
+        + 'সার্ভার এরর (5xx): ' + bn(d.errors_5xx) + '<br>'
+        + 'ক্লায়েন্ট এরর (4xx): ' + bn(d.errors_4xx) + '<br>'
+        + 'গড় রেসপন্স: ' + (d.avg_ms == null ? '—' : bn(d.avg_ms) + ' ms');
+    }
+
+    var tip = document.getElementById('tip');
+    function showTip(el, d) {
+      tip.innerHTML = tipHtml(d);
+      tip.style.opacity = '1';
+      var r = el.getBoundingClientRect(), tw = tip.offsetWidth, th = tip.offsetHeight;
+      var x = Math.min(Math.max(8, r.left + r.width / 2 - tw / 2), window.innerWidth - tw - 8);
+      var y = r.top - th - 8; if (y < 8) y = r.bottom + 8;
+      tip.style.left = x + 'px'; tip.style.top = y + 'px';
+    }
+    function hideTip() { tip.style.opacity = '0'; }
+
+    function cell(container, d, color, hPct) {
+      var c = document.createElement('div');
+      c.className = 'cell'; c.tabIndex = 0; c.setAttribute('role', 'listitem');
+      c.setAttribute('aria-label', dlabel(d.date) + ': ' + statusLabel(d) + (d.has_data ? ', ' + pct(d.uptime) : ''));
+      var bar = document.createElement('i');
+      bar.style.background = color;
+      if (hPct != null) bar.style.height = Math.max(hPct, d.has_data && hPct > 0 ? 3 : 0) + '%';
+      c.appendChild(bar);
+      c.addEventListener('mouseenter', function () { showTip(c, d); });
+      c.addEventListener('focus', function () { showTip(c, d); });
+      c.addEventListener('mouseleave', hideTip);
+      c.addEventListener('blur', hideTip);
+      c.addEventListener('touchstart', function () { showTip(c, d); }, { passive: true });
+      container.appendChild(c);
+    }
+
+    var maxReq = Math.max.apply(null, days.map(function (d) { return d.requests || 0; }).concat([1]));
+    var maxErr = Math.max.apply(null, days.map(function (d) { return d.errors_5xx || 0; }).concat([1]));
+    document.getElementById('max-req').textContent = 'সর্বোচ্চ ' + bn(maxReq);
+    document.getElementById('max-err').textContent = 'সর্বোচ্চ ' + bn(maxErr);
+    var up = document.getElementById('c-up'), rq = document.getElementById('c-req'), er = document.getElementById('c-err');
+    var tbody = document.querySelector('#tbl tbody');
+    days.forEach(function (d) {
+      cell(up, d, statusColor(d), null);
+      cell(rq, d, 'var(--series)', d.has_data ? (d.requests / maxReq * 100) : 0);
+      cell(er, d, 'var(--s-crit)', d.has_data ? (d.errors_5xx / maxErr * 100) : 0);
+      var tr = document.createElement('tr');
+      tr.innerHTML = '<td>' + dlabel(d.date) + '</td>' + (d.has_data
+        ? '<td>' + pct(d.uptime) + '</td><td>' + bn(d.requests) + '</td><td>' + bn(d.errors_5xx) + '</td><td>' + bn(d.errors_4xx) + '</td><td>' + (d.avg_ms == null ? '—' : bn(d.avg_ms)) + '</td>'
+        : '<td colspan="5" style="text-align:right">তথ্য নেই · No data</td>');
+      tbody.insertBefore(tr, tbody.firstChild);
+    });
+    document.addEventListener('scroll', hideTip, { passive: true });
+  })();
+  </script>
 </body>
 </html>
