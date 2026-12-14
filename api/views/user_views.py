@@ -48,6 +48,7 @@ def _nav_registry() -> list:
         group('layout-dashboard', 'ড্যাশবোর্ড', 'Dashboard', [
             item('/admin/dashboard',  'bar-chart',   'ওভারভিউ',              'Overview', 'dashboard_overview'),
             item('/admin/analytics',  'trending-up', 'অ্যানালিটিক্স ও এসইও', 'Analytics & SEO', 'analytics'),
+            item('/admin/marketing/social-posts', 'share-2', 'সোশ্যাল পোস্ট', 'Social Post', 'social_posts'),
             item('/admin/courier',    'truck',       'কুরিয়ার',              'Courier', 'courier'),
             item('/admin/sms',        'message-square', 'এসএমএস',           'SMS', 'sms'),
             item('/admin/api-partners', 'plug',      'API পার্টনার',       'API Partners', 'api_partners'),
@@ -106,7 +107,6 @@ def _nav_registry() -> list:
             item('/admin/blog',                    'file-text',          'ব্লগ পোস্ট',       'Blog Posts', 'blog'),
             item('/admin/marketing/promo-emails', 'mail',               'প্রোমো ইমেইল',   'Promo Emails', 'promo_emails'),
             item('/admin/marketing/promo-push',   'bell-ring',          'প্রমোশনাল পুশ',   'Promo Push', 'promo_notifications'),
-            item('/admin/marketing/social-posts', 'share-2',            'সোশ্যাল পোস্ট',   'Social Post', 'social_posts'),
             item('/admin/marketing/promo-codes',  'ticket',             'প্রোমো কোড',      'Promo Codes', 'promo_codes'),
             item('/admin/marketing/product-images', 'image-down',       'পণ্যের ছবি ডাউনলোড', 'Product Images Download', 'marketing_image_export'),
             item('/admin/settings/reviews',       'star',               'রিভিউ',           'Reviews', 'reviews'),
