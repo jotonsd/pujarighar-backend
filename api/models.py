@@ -1702,6 +1702,67 @@ class PromoPush(BaseModel):
         return f'{self.title_en} ({self.recipient_count} recipients)'
 
 
+class SocialPost(BaseModel):
+    """A Facebook Page / Instagram post (feed or story) made or scheduled
+    from the admin panel's Marketing → Social Post page. Publishing is done
+    by api.services.social_post_service — right away in a background thread,
+    or by the per-minute heartbeat (api.health) once scheduled_at is due.
+
+    `images` holds what to attach, in order:
+      {"source": "product", "product_image_id": 12, "url": "https://..."}
+      {"source": "upload",  "path": "social_posts/abc.jpg", "url": "https://..."}
+    Uploaded files are only kept until the post is published, then deleted
+    (path/url cleared) — nothing extra stays in storage.
+
+    `results` is per platform:
+      {"facebook":  {"status": "ok"|"failed"|"deleted", "ids": [...], "url": "...", "error": "..."},
+       "instagram": {...}}
+    """
+    TYPE_FEED  = 'FEED'
+    TYPE_STORY = 'STORY'
+    TYPE_CHOICES = [(TYPE_FEED, 'Feed post'), (TYPE_STORY, 'Story')]
+
+    STATUS_SCHEDULED  = 'SCHEDULED'
+    STATUS_PUBLISHING = 'PUBLISHING'
+    STATUS_PUBLISHED  = 'PUBLISHED'
+    STATUS_PARTIAL    = 'PARTIAL'
+    STATUS_FAILED     = 'FAILED'
+    STATUS_CANCELLED  = 'CANCELLED'
+    STATUS_CHOICES = [
+        (STATUS_SCHEDULED,  'Scheduled'),
+        (STATUS_PUBLISHING, 'Publishing'),
+        (STATUS_PUBLISHED,  'Published'),
+        (STATUS_PARTIAL,    'Partially published'),
+        (STATUS_FAILED,     'Failed'),
+        (STATUS_CANCELLED,  'Cancelled'),
+    ]
+
+    PLATFORM_FACEBOOK  = 'facebook'
+    PLATFORM_INSTAGRAM = 'instagram'
+
+    message      = models.TextField(blank=True)
+    hashtags     = models.CharField(max_length=1000, blank=True)
+    link         = models.URLField(max_length=500, blank=True)
+    product      = models.ForeignKey('Product', null=True, blank=True, on_delete=models.SET_NULL, related_name='social_posts')
+    post_type    = models.CharField(max_length=8, choices=TYPE_CHOICES, default=TYPE_FEED)
+    platforms    = models.JSONField(default=list)
+    images       = models.JSONField(default=list, blank=True)
+    # When to publish — set to "now" for an immediate post, so the same
+    # due-post dispatcher handles both.
+    scheduled_at = models.DateTimeField(db_index=True)
+    is_scheduled = models.BooleanField(default=False)
+    status       = models.CharField(max_length=12, choices=STATUS_CHOICES, default=STATUS_SCHEDULED, db_index=True)
+    results      = models.JSONField(default=dict, blank=True)
+    published_at = models.DateTimeField(null=True, blank=True)
+    posted_by    = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, related_name='social_posts')
+
+    class Meta:
+        ordering = ['-created_at']
+
+    def __str__(self):
+        return f'{self.post_type} {self.status} {self.platforms}: {self.message[:40]}'
+
+
 # ─── Reviews ──────────────────────────────────────────────────────────────────
 
 class Review(BaseModel):
@@ -1802,6 +1863,13 @@ class SiteSetting(models.Model):
     # e.g. while a provider's app review is pending or misbehaving.
     google_login_enabled = models.BooleanField(default=True)
     facebook_login_enabled = models.BooleanField(default=True)
+    # Facebook Page posting from the admin panel (see facebook_page_service).
+    # The token must be a *Page* access token (not a user token) carrying
+    # pages_manage_posts + pages_read_engagement — one generated from a
+    # long-lived user token doesn't expire unless the password changes or
+    # the app is removed from the Page.
+    facebook_page_id = models.CharField(max_length=64, blank=True, default='')
+    facebook_page_access_token = models.CharField(max_length=1024, blank=True, default='')
 
     class Meta:
         verbose_name = 'Site Setting'

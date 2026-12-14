@@ -69,6 +69,10 @@ from .accounting_views import (
 from .notification_views import list_notifications, list_all_notifications, mark_all_read, mark_one_read
 from .device_token_views import register_device_token, unregister_device_token
 from .promo_push_views import list_promo_pushes, send_promo_push_view
+from .social_post_views import (
+    social_connection_info, list_social_posts, create_social_post,
+    cancel_social_post, delete_social_post_facebook,
+)
 from .marketing_export_views import export_product_images_zip
 from .discount_views import list_discounts, create_discount, bulk_create_discount, toggle_discount, update_discount, bulk_update_discount, delete_discount, bulk_delete_discount
 from .review_views import (

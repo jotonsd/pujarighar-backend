@@ -13,7 +13,8 @@ TEXT_FIELDS        = ['invoice_page_size', 'company_name_bn', 'company_name_en',
                       'telegram_bot_token', 'telegram_chat_id', 'telegram_courier_chat_id',
                       'gemini_api_key', 'gemini_model',
                       'whatsapp_phone_number_id', 'whatsapp_business_account_id',
-                      'whatsapp_access_token', 'whatsapp_app_secret', 'whatsapp_verify_token']
+                      'whatsapp_access_token', 'whatsapp_app_secret', 'whatsapp_verify_token',
+                      'facebook_page_id', 'facebook_page_access_token']
 INT_FIELDS         = ['email_port']
 BOOL_FIELDS        = ['email_use_tls', 'ai_ordering_enabled', 'whatsapp_enabled',
                       'google_login_enabled', 'facebook_login_enabled']
@@ -74,6 +75,8 @@ def _serialize(s: SiteSetting, request=None) -> dict:
             # webhook_verification_secret uses for the same non-encryption).
             'whatsapp_verify_token':          s.whatsapp_verify_token,
             'whatsapp_enabled':               s.whatsapp_enabled,
+            'facebook_page_id':               s.facebook_page_id,
+            'has_facebook_page_access_token': bool(s.facebook_page_access_token),
         })
 
     return data
@@ -95,7 +98,8 @@ def update_site_settings(request):
             if field == 'invoice_page_size' and request.data[field] not in PAGE_SIZE_CHOICES:
                 continue
             if field in ('email_host_password', 'telegram_bot_token', 'gemini_api_key',
-                          'whatsapp_access_token', 'whatsapp_app_secret') and not request.data[field]:
+                          'whatsapp_access_token', 'whatsapp_app_secret',
+                          'facebook_page_access_token') and not request.data[field]:
                 continue  # blank means "keep the currently stored secret"
             setattr(s, field, request.data[field])
             updated.append(field)

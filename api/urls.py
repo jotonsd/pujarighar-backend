@@ -281,6 +281,13 @@ urlpatterns = [
     path('promo-notifications/',      views.list_promo_pushes,     name='promo-push-list'),
     path('promo-notifications/send/', views.send_promo_push_view,  name='promo-push-send'),
 
+    # ─── Social posts: Facebook Page + Instagram (admin panel) ─────────────────
+    path('social-posts/',                              views.list_social_posts,           name='social-post-list'),
+    path('social-posts/create/',                       views.create_social_post,          name='social-post-create'),
+    path('social-posts/connection/',                   views.social_connection_info,      name='social-post-connection'),
+    path('social-posts/<uuid:pk>/cancel/',             views.cancel_social_post,          name='social-post-cancel'),
+    path('social-posts/<uuid:pk>/delete-facebook/',    views.delete_social_post_facebook, name='social-post-delete-facebook'),
+
     # ─── Marketing exports (admin panel) ────────────────────────────────────────
     path('marketing/product-images-zip/', views.export_product_images_zip, name='marketing-product-images-zip'),
 

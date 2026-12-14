@@ -75,6 +75,12 @@ def _loop() -> None:
                 last_prune = time.time()
         except Exception as e:  # never let the thread die
             logger.warning(f'Health heartbeat failed: {e}')
+        try:
+            # Same once-a-minute tick publishes scheduled Social Posts.
+            from api.services.social_post_service import run_due_posts
+            run_due_posts()
+        except Exception as e:
+            logger.warning(f'Social post dispatch failed: {e}')
         finally:
             connection.close()
         time.sleep(60 - (time.time() % 60) + 1)  # just after each minute boundary
