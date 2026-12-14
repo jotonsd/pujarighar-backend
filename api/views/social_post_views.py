@@ -187,7 +187,9 @@ def cancel_social_post(request, pk):
 @api_view(['POST'])
 @permission_classes([IsAuthenticated, IsAdmin])
 def delete_social_post_platform(request, pk, platform):
-    """Delete the live copy of a post (feed post or story) from one platform."""
+    """Delete the live copy of a post from one platform. Facebook: feed posts
+    only — its API doesn't support deleting Page stories (they expire after
+    24h, or can be removed in the Facebook app). Instagram: posts and stories."""
     if platform not in (sps.FB, sps.IG):
         return _error('Unknown platform', 'platform must be facebook or instagram', 404)
     post = SocialPost.objects.filter(pk=pk).first()
@@ -195,6 +197,8 @@ def delete_social_post_platform(request, pk, platform):
         return _error('Not found', 'Post not found', 404)
     name = 'Facebook' if platform == sps.FB else 'Instagram'
     result = (post.results or {}).get(platform) or {}
+    if platform == sps.FB and post.post_type == SocialPost.TYPE_STORY:
+        return _error('Not supported', "Facebook doesn't allow deleting stories through its API — it disappears after 24 hours, or delete it in the Facebook app")
     if result.get('status') != 'ok' or not result.get('ids'):
         return _error('Nothing to delete', f'There is no live {name} post for this entry')
     remove = sps.delete_facebook_post if platform == sps.FB else sps.delete_instagram_media
