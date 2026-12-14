@@ -393,6 +393,25 @@ def _product_lines(product_ids: list[int]) -> list[str]:
     return lines
 
 
+SITE_URL = 'pujarighar.com'
+APP_URL = 'pujarighar.com/app'
+# Every AI caption ends (before the hashtags) with these two lines.
+CTA_LINES = f'🌐 ওয়েবসাইট থেকে অর্ডার করুন: {SITE_URL}\n📱 আমাদের অ্যাপ ডাউনলোড করুন: {APP_URL}'
+
+
+def _ensure_cta(text: str) -> str:
+    """Add the website / app lines if the model left them out, just above the
+    closing hashtag block (or at the end when there is none)."""
+    if SITE_URL in text and APP_URL in text:
+        return text
+    lines = text.rstrip().split('\n')
+    i = len(lines)
+    while i > 0 and (not lines[i - 1].strip() or lines[i - 1].lstrip().startswith('#')):
+        i -= 1
+    body, tags = '\n'.join(lines[:i]).rstrip(), '\n'.join(lines[i:]).strip()
+    return f'{body}\n\n{CTA_LINES}' + (f'\n\n{tags}' if tags else '')
+
+
 def generate_caption(product_ids: list[int], instruction: str, draft: str, platforms: list[str], link: str) -> str:
     s = SiteSetting.get()
     if not s.gemini_api_key:
@@ -409,9 +428,10 @@ def generate_caption(product_ids: list[int], instruction: str, draft: str, platf
         '- পুরো লেখা বাংলায়, সহজ ও আন্তরিক ভাষায়, ভক্তিভাব বজায় রেখে।',
         '- শুরুতে মনোযোগ কাড়ার মতো একটি লাইন, তারপর ২–৪ লাইনে পণ্যের মূল দিক; প্রাসঙ্গিক ইমোজি পরিমিত ব্যবহার করো।',
         '- পণ্যের দাম দেওয়া থাকলে দাম উল্লেখ করো, দাম বানিয়ে লিখবে না, যা দেওয়া নেই তা দাবি করবে না।',
-        '- শেষে অর্ডারের আহ্বান: ইনবক্সে মেসেজ করুন বা ওয়েবসাইট থেকে অর্ডার করুন।',
+        '- শেষে অর্ডারের আহ্বান: ইনবক্সে মেসেজ করুন, ওয়েবসাইট ভিজিট করুন ও অ্যাপ ডাউনলোড করুন।',
+        f'- হ্যাশট্যাগের ঠিক আগে হুবহু এই দুই লাইন রাখো (ডোমেইন বদলাবে না, https:// বা www যোগ করবে না):\n{CTA_LINES}',
         f'- একদম শেষে ৬–১২টি প্রাসঙ্গিক হ্যাশট্যাগ (বাংলা ও ইংরেজি মিলিয়ে), #pujarighar অবশ্যই থাকবে{"; মোট ৩০টির বেশি নয়" if instagram else ""}।',
-        '- কোনো লিংক লিখবে না (লিংক আলাদা যোগ হবে)। শুধু পোস্টের লেখাটুকু দাও — কোনো ব্যাখ্যা, শিরোনাম বা উদ্ধৃতিচিহ্ন নয়।',
+        f'- ওপরের {SITE_URL} ও {APP_URL} ছাড়া আর কোনো লিংক লিখবে না (পণ্যের লিংক আলাদা যোগ হবে)। শুধু পোস্টের লেখাটুকু দাও — কোনো ব্যাখ্যা, শিরোনাম বা উদ্ধৃতিচিহ্ন নয়।',
         '- মোট ১২০০ অক্ষরের মধ্যে।',
         ('পণ্য:\n' + '\n'.join(f'{i + 1}. {line}' for i, line in enumerate(products))) if products else '',
         f'অতিরিক্ত নির্দেশনা: {instruction.strip()}' if instruction.strip() else '',
@@ -428,4 +448,4 @@ def generate_caption(product_ids: list[int], instruction: str, draft: str, platf
     text = re.sub(r'^```[a-z]*\n?|\n?```$', '', text).strip()
     if not text:
         raise RuntimeError('Gemini returned an empty answer — try again.')
-    return text
+    return _ensure_cta(text)
