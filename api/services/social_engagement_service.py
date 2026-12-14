@@ -12,7 +12,7 @@ or not-yet-permitted metric only blanks that one chart.
 """
 import logging
 import re
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone as dt_timezone
 
 import requests
 from django.core.cache import cache
@@ -47,7 +47,7 @@ def _fb_comments(page_id: str, token: str, posts: int) -> list[dict]:
     body = _get(f'{page_id}/feed', token, limit=posts, fields=(
         'id,message,created_time,full_picture,permalink_url,'
         'comments.order(reverse_chronological).limit(25){'
-        'id,message,created_time,from{id,name,picture},is_hidden,can_hide,can_remove,like_count,'
+        'id,message,created_time,permalink_url,from{id,name,picture},is_hidden,can_hide,can_remove,like_count,'
         'attachment{media{image{src}}},'
         'comments.limit(10){id,message,created_time,from{id,name}}}'
     ))
@@ -70,6 +70,9 @@ def _fb_comments(page_id: str, token: str, posts: int) -> list[dict]:
             out.append({
                 'id': c.get('id'), 'platform': FB,
                 'text': c.get('message') or '',
+                # Opens this exact comment on Facebook — useful because Meta
+                # withholds commenters' names until the app has Advanced Access.
+                'url': c.get('permalink_url') or post_info['url'],
                 'image': ((c.get('attachment') or {}).get('media') or {}).get('image', {}).get('src'),
                 'author': author.get('name') or '',
                 'author_avatar': ((author.get('picture') or {}).get('data') or {}).get('url'),
@@ -109,6 +112,7 @@ def _ig_comments(ig_id: str, token: str, posts: int) -> list[dict]:
             out.append({
                 'id': c.get('id'), 'platform': IG,
                 'text': c.get('text') or '', 'image': None,
+                'url': post_info['url'],
                 'author': c.get('username') or '', 'author_avatar': None,
                 'created_time': c.get('timestamp'),
                 'hidden': bool(c.get('hidden')),
@@ -167,6 +171,71 @@ def delete_comment(comment_id: str) -> None:
     _check(requests.delete(f'{_BASE}/{comment_id}', params={'access_token': token}, timeout=60))
 
 
+# ── Post reactions / comments / shares ──────────────────────────────────────────
+
+REACTION_TYPES = ('LIKE', 'LOVE', 'CARE', 'HAHA', 'WOW', 'SAD', 'ANGRY')
+_ENGAGEMENT_TTL = 120
+
+
+def _batch_get(ids: list[str], token: str, fields: str) -> dict:
+    """GET ?ids=a,b,c — but Meta fails the whole batch if any one id is gone
+    (e.g. a deleted post behind an old ad), so then fetch them one by one
+    and skip the missing ones."""
+    try:
+        return _get('', token, ids=','.join(ids), fields=fields)
+    except MetaError:
+        out = {}
+        for i in ids[:20]:
+            try:
+                out[i] = _get(i, token, fields=fields)
+            except MetaError:
+                continue
+        return out
+
+
+def get_engagement(fb_ids: list[str], ig_ids: list[str]) -> dict:
+    """Reaction counts by type plus comment/share counts for Facebook posts,
+    and like/comment counts for Instagram media — one Graph call per platform
+    (the ids= batch form). Keyed by the Meta id. Cached for 2 minutes."""
+    page_id, token = _credentials()
+    out: dict = {'facebook': {}, 'instagram': {}}
+    fb_ids = [i for i in dict.fromkeys(fb_ids) if valid_comment_id(i)][:50]
+    ig_ids = [i for i in dict.fromkeys(ig_ids) if valid_comment_id(i)][:50]
+
+    if fb_ids:
+        key = 'social_eng:fb:' + ','.join(sorted(fb_ids))
+        cached = cache.get(key)
+        if cached is None:
+            fields = ','.join(
+                [f'reactions.type({t}).limit(0).summary(total_count).as(r_{t.lower()})' for t in REACTION_TYPES]
+                + ['comments.limit(0).summary(true)', 'shares']
+            )
+            body = _batch_get(fb_ids, token, fields)
+            cached = {}
+            for pid, row in body.items():
+                reactions = {t.lower(): ((row.get(f'r_{t.lower()}') or {}).get('summary') or {}).get('total_count', 0)
+                             for t in REACTION_TYPES}
+                cached[pid] = {
+                    'reactions': reactions,
+                    'total_reactions': sum(reactions.values()),
+                    'comments': ((row.get('comments') or {}).get('summary') or {}).get('total_count', 0),
+                    'shares': (row.get('shares') or {}).get('count', 0),
+                }
+            cache.set(key, cached, _ENGAGEMENT_TTL)
+        out['facebook'] = cached
+
+    if ig_ids:
+        key = 'social_eng:ig:' + ','.join(sorted(ig_ids))
+        cached = cache.get(key)
+        if cached is None:
+            body = _batch_get(ig_ids, token, 'like_count,comments_count')
+            cached = {mid: {'likes': row.get('like_count') or 0, 'comments': row.get('comments_count') or 0}
+                      for mid, row in body.items()}
+            cache.set(key, cached, _ENGAGEMENT_TTL)
+        out['instagram'] = cached
+    return out
+
+
 # ── Insights ────────────────────────────────────────────────────────────────────
 
 def _day_series(rows: list, shift_back: bool) -> list[dict]:
@@ -195,17 +264,24 @@ def _metric(path: str, token: str, metric: str, errors: list, label: str, **para
         return None
 
 
-def _facebook_insights(page_id: str, token: str, days: int) -> dict:
+MAX_RANGE_DAYS = 90
+
+
+def _midnight_ts(d) -> int:
+    return int(datetime(d.year, d.month, d.day, tzinfo=dt_timezone.utc).timestamp())
+
+
+def _facebook_insights(page_id: str, token: str, start, end) -> dict:
+    """start / end are dates, both included."""
     errors: list[str] = []
-    until = timezone.now().date() + timedelta(days=1)
-    since = until - timedelta(days=days)
-    rng = {'period': 'day', 'since': since.isoformat(), 'until': until.isoformat()}
+    rng = {'period': 'day', 'since': start.isoformat(), 'until': (end + timedelta(days=2)).isoformat()}
     series = {}
     for key, metric in (('views', 'page_media_view'),
                         ('engagement', 'page_post_engagements'),
                         ('new_followers', 'page_daily_follows_unique')):
         row = _metric(f'{page_id}/insights', token, metric, errors, key, **rng)
-        series[key] = _day_series(row.get('values', []), shift_back=True) if row else []
+        pts = _day_series(row.get('values', []), shift_back=True) if row else []
+        series[key] = [p for p in pts if start.isoformat() <= p['date'] <= end.isoformat()]
     followers = None
     try:
         info = _get(page_id, token, fields='followers_count,fan_count')
@@ -220,26 +296,41 @@ def _facebook_insights(page_id: str, token: str, days: int) -> dict:
     }
 
 
-def _instagram_insights(ig_id: str, token: str, days: int) -> dict:
+def _instagram_insights(ig_id: str, token: str, start, end) -> dict:
+    """start / end are dates, both included. Instagram allows at most 30 days
+    per request, so longer ranges are fetched in 30-day pieces."""
     errors: list[str] = []
-    now = timezone.now()
-    # Instagram allows at most 30 days between since and until.
-    since = int((now - timedelta(days=min(days, 30)) + timedelta(hours=1)).timestamp())
-    until = int(now.timestamp())
-    rng = {'period': 'day', 'since': since, 'until': until}
+    now_ts = int(timezone.now().timestamp())
+    chunks, cur = [], start
+    while cur <= end:
+        last = min(cur + timedelta(days=29), end)
+        chunks.append({'period': 'day', 'since': _midnight_ts(cur),
+                       'until': min(_midnight_ts(last + timedelta(days=1)), now_ts)})
+        cur = last + timedelta(days=1)
 
-    series = {}
-    row = _metric(f'{ig_id}/insights', token, 'reach', errors, 'reach', metric_type='time_series', **rng)
-    series['reach'] = _day_series(row.get('values', []), shift_back=False) if row else []
-    row = _metric(f'{ig_id}/insights', token, 'follower_count', errors, 'new_followers', **rng)
-    series['new_followers'] = _day_series(row.get('values', []), shift_back=False) if row else []
-
-    totals = {}
-    for key, metric in (('reach', 'reach'), ('views', 'views'),
-                        ('interactions', 'total_interactions'), ('accounts_engaged', 'accounts_engaged')):
-        row = _metric(f'{ig_id}/insights', token, metric, errors, key, metric_type='total_value', **rng)
-        totals[key] = ((row or {}).get('total_value') or {}).get('value')
+    series = {'reach': [], 'new_followers': []}
+    totals = {'reach': None, 'views': None, 'interactions': None, 'accounts_engaged': None}
+    # Unique counts (reach, accounts engaged) can't be added up across pieces.
+    summable = ('views', 'interactions') if len(chunks) > 1 else tuple(totals)
+    for rng in chunks:
+        for key, metric, extra in (('reach', 'reach', {'metric_type': 'time_series'}),
+                                   ('new_followers', 'follower_count', {})):
+            row = _metric(f'{ig_id}/insights', token, metric, errors, key, **extra, **rng)
+            if row:
+                series[key] += _day_series(row.get('values', []), shift_back=False)
+        for key, metric in (('reach', 'reach'), ('views', 'views'),
+                            ('interactions', 'total_interactions'), ('accounts_engaged', 'accounts_engaged')):
+            if key not in summable:
+                continue
+            row = _metric(f'{ig_id}/insights', token, metric, errors, key, metric_type='total_value', **rng)
+            val = ((row or {}).get('total_value') or {}).get('value')
+            if val is not None:
+                totals[key] = (totals[key] or 0) + val
+    for key in series:  # de-duplicate days at piece edges, keep range only
+        by_day = {p['date']: p for p in series[key] if start.isoformat() <= p['date'] <= end.isoformat()}
+        series[key] = [by_day[d] for d in sorted(by_day)]
     totals['new_followers'] = sum(p['value'] for p in series['new_followers'])
+    errors = list(dict.fromkeys(errors))
 
     followers = None
     try:
@@ -249,17 +340,34 @@ def _instagram_insights(ig_id: str, token: str, days: int) -> dict:
     return {'followers': followers, 'series': series, 'totals': totals, 'errors': errors}
 
 
-def get_insights(days: int, refresh: bool = False) -> dict:
-    days = 30 if days not in (7, 14, 30) else days
-    key = f'social_insights:{days}'
+def resolve_range(days: int | None = None, date_from=None, date_to=None):
+    """→ (start, end) dates, both included. A custom range wins over days;
+    it may not reach into the future or span more than MAX_RANGE_DAYS."""
+    today = timezone.localdate()
+    if date_from and date_to:
+        if date_from > date_to:
+            raise ValueError('শুরুর তারিখ শেষের তারিখের পরে হতে পারে না')
+        if date_to > today:
+            raise ValueError('ভবিষ্যতের তারিখ বেছে নেওয়া যাবে না')
+        if (date_to - date_from).days + 1 > MAX_RANGE_DAYS:
+            raise ValueError(f'সর্বোচ্চ {MAX_RANGE_DAYS} দিনের সময়সীমা বেছে নিন')
+        return date_from, date_to
+    days = days if days in (7, 14, 30, 90) else 30
+    return today - timedelta(days=days - 1), today
+
+
+def get_insights(days: int | None = None, refresh: bool = False, date_from=None, date_to=None) -> dict:
+    start, end = resolve_range(days, date_from, date_to)
+    key = f'social_insights:{start}:{end}'
     if not refresh and (hit := cache.get(key)):
         return hit
     page_id, token = _credentials()
-    data = {'days': days, 'facebook': _facebook_insights(page_id, token, days), 'instagram': None,
+    data = {'days': (end - start).days + 1, 'from': start.isoformat(), 'to': end.isoformat(),
+            'facebook': _facebook_insights(page_id, token, start, end), 'instagram': None,
             'updated_at': timezone.now().isoformat()}
     ig_id = _ig_id(page_id, token)
     if ig_id:
-        data['instagram'] = _instagram_insights(ig_id, token, days)
+        data['instagram'] = _instagram_insights(ig_id, token, start, end)
     cache.set(key, data, _INSIGHTS_TTL)
     return data
 

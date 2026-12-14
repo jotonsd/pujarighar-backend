@@ -132,5 +132,5 @@ from .sms_views import (
 from .support_views import support_chat, support_chat_add_items
 from .social_engagement_views import (  # noqa: E402
     list_social_comments, reply_social_comment, hide_social_comment, delete_social_comment,
-    social_insights, social_templates, social_template_detail, social_ai_caption,
+    social_insights, social_engagement, social_templates, social_template_detail, social_ai_caption,
 )

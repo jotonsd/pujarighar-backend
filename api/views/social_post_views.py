@@ -69,7 +69,14 @@ def social_connection_info(request):
 def list_social_posts(request):
     qs = SocialPost.objects.select_related('posted_by').all()
     trash = [SocialPost.STATUS_DELETED, SocialPost.STATUS_CANCELLED]
-    qs = qs.filter(status__in=trash) if request.query_params.get('view') == 'trash' else qs.exclude(status__in=trash)
+    view = request.query_params.get('view')
+    if view == 'trash':
+        qs = qs.filter(status__in=trash)
+    elif view == 'scheduled':
+        # Waiting to go out, soonest first.
+        qs = qs.filter(status=SocialPost.STATUS_SCHEDULED).order_by('scheduled_at')
+    else:
+        qs = qs.exclude(status__in=trash)
     post_type = request.query_params.get('post_type')
     if post_type in (SocialPost.TYPE_FEED, SocialPost.TYPE_STORY):
         qs = qs.filter(post_type=post_type)

@@ -296,6 +296,7 @@ urlpatterns = [
     path('social-comments/<str:platform>/<str:comment_id>/reply/',  views.reply_social_comment,  name='social-comment-reply'),
     path('social-comments/<str:platform>/<str:comment_id>/hide/',   views.hide_social_comment,   name='social-comment-hide'),
     path('social-comments/<str:platform>/<str:comment_id>/delete/', views.delete_social_comment, name='social-comment-delete'),
+    path('social-engagement/',                        views.social_engagement,           name='social-engagement'),
     path('social-insights/',                          views.social_insights,             name='social-insights'),
     path('social-templates/',                         views.social_templates,            name='social-templates'),
     path('social-templates/<uuid:pk>/',               views.social_template_detail,      name='social-template-detail'),

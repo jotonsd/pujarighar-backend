@@ -1,5 +1,6 @@
 """Social Post extras: comments inbox, insights, templates and AI captions."""
 import logging
+from datetime import date
 
 from rest_framework.decorators import api_view, permission_classes
 from rest_framework.permissions import IsAuthenticated
@@ -94,16 +95,34 @@ def delete_social_comment(request, platform, comment_id):
     return ApiResponse(message='Deleted', data={'id': comment_id})
 
 
+# ── Post engagement (reactions by type, comments, shares) ───────────────────────
+
+@api_view(['GET'])
+@permission_classes([IsAuthenticated, has_permission('social_posts', 'view')])
+def social_engagement(request):
+    split = lambda v: [x for x in (v or '').split(',') if x]  # noqa: E731
+    data, err = _meta(ses.get_engagement, split(request.query_params.get('fb')), split(request.query_params.get('ig')))
+    return err or ApiResponse(message='Engagement', data=data)
+
+
 # ── Insights ────────────────────────────────────────────────────────────────────
 
 @api_view(['GET'])
 @permission_classes([IsAuthenticated, has_permission('social_posts', 'view')])
 def social_insights(request):
+    q = request.query_params
     try:
-        days = int(request.query_params.get('days') or 30)
+        days = int(q.get('days') or 30)
     except ValueError:
         days = 30
-    data, err = _meta(ses.get_insights, days, request.query_params.get('refresh') == '1')
+    try:
+        date_from = date.fromisoformat(q['from']) if q.get('from') else None
+        date_to = date.fromisoformat(q['to']) if q.get('to') else None
+        ses.resolve_range(days, date_from, date_to)
+    except ValueError as e:
+        msg = str(e) if any('\u0980' <= ch <= '\u09ff' for ch in str(e)) else 'তারিখ ঠিক নেই'
+        return _error(msg, msg)
+    data, err = _meta(ses.get_insights, days, q.get('refresh') == '1', date_from, date_to)
     return err or ApiResponse(message='Insights', data=data)
 
 
