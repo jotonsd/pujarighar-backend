@@ -1728,6 +1728,8 @@ class SocialPost(BaseModel):
     STATUS_PARTIAL    = 'PARTIAL'
     STATUS_FAILED     = 'FAILED'
     STATUS_CANCELLED  = 'CANCELLED'
+    # Every platform it went out on was deleted afterwards (shown in Trash).
+    STATUS_DELETED    = 'DELETED'
     STATUS_CHOICES = [
         (STATUS_SCHEDULED,  'Scheduled'),
         (STATUS_PUBLISHING, 'Publishing'),
@@ -1735,6 +1737,7 @@ class SocialPost(BaseModel):
         (STATUS_PARTIAL,    'Partially published'),
         (STATUS_FAILED,     'Failed'),
         (STATUS_CANCELLED,  'Cancelled'),
+        (STATUS_DELETED,    'Deleted'),
     ]
 
     PLATFORM_FACEBOOK  = 'facebook'

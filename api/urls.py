@@ -286,6 +286,7 @@ urlpatterns = [
     path('social-posts/create/',                       views.create_social_post,          name='social-post-create'),
     path('social-posts/connection/',                   views.social_connection_info,      name='social-post-connection'),
     path('social-posts/<uuid:pk>/cancel/',             views.cancel_social_post,          name='social-post-cancel'),
+    path('social-posts/<uuid:pk>/delete/<str:platform>/', views.delete_social_post_platform, name='social-post-delete-platform'),
     path('social-posts/<uuid:pk>/delete-facebook/',    views.delete_social_post_facebook, name='social-post-delete-facebook'),
 
     # ─── Marketing exports (admin panel) ────────────────────────────────────────

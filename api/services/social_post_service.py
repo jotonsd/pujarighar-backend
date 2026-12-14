@@ -231,6 +231,14 @@ def delete_facebook_post(post_id: str) -> None:
     _check(requests.delete(f'{_BASE}/{post_id}', params={'access_token': token}, timeout=_TIMEOUT))
 
 
+def delete_instagram_media(media_id: str) -> None:
+    """Instagram media delete (added by Meta Dec 2025) — posts, carousels
+    and stories of an account linked to the Page. Needs the
+    instagram_manage_contents permission on the token."""
+    _, token = _credentials()
+    _check(requests.delete(f'{_BASE}/{media_id}', params={'access_token': token}, timeout=_TIMEOUT))
+
+
 # ── Instagram ───────────────────────────────────────────────────────────────────
 
 def _ig_wait_ready(container_id: str, token: str) -> None:
