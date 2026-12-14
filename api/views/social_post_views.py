@@ -312,6 +312,20 @@ def ads_search(request):
 
 @api_view(['POST'])
 @permission_classes([IsAuthenticated, IsAdmin])
+def ads_estimate(request):
+    """Estimated daily reach / results for the boost form's audience."""
+    d = request.data
+    goal = d.get('goal')
+    if goal not in ads.GOALS:
+        return _error('Invalid goal', 'Choose a goal')
+    placements = [p for p in (d.get('placements') or []) if p in ('facebook', 'instagram')] or ['facebook']
+    targeting = d.get('targeting') if isinstance(d.get('targeting'), dict) else {}
+    data, err = _meta_call(ads.estimate_delivery, goal=goal, targeting=targeting, placements=placements)
+    return err or ApiResponse(message='Estimate', data=data)
+
+
+@api_view(['POST'])
+@permission_classes([IsAuthenticated, IsAdmin])
 def boost_social_post(request, pk):
     post = SocialPost.objects.filter(pk=pk).first()
     if not post:

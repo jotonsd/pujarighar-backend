@@ -301,6 +301,7 @@ urlpatterns = [
     path('social-templates/',                         views.social_templates,            name='social-templates'),
     path('social-templates/<uuid:pk>/',               views.social_template_detail,      name='social-template-detail'),
     path('social-ads/',                               views.list_social_ads,             name='social-ads'),
+    path('social-ads/estimate/',                       views.ads_estimate,                name='social-ads-estimate'),
     path('social-ads/search/',                        views.ads_search,                  name='social-ads-search'),
     path('social-ads/campaigns/<str:campaign_id>/action/', views.social_ad_campaign_action, name='social-ad-campaign-action'),
 

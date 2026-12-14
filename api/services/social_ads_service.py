@@ -124,7 +124,7 @@ _ACCOUNT_STATUS = {1: 'ACTIVE', 2: 'DISABLED', 3: 'UNSETTLED', 7: 'PENDING_RISK_
 
 def get_account_info() -> dict:
     account, token, _ = _ads_credentials()
-    info = _get(account, token, fields='name,currency,account_status,amount_spent,timezone_name')
+    info = _get(account, token, fields='name,currency,account_status,amount_spent,timezone_name,min_daily_budget')
     currency = info.get('currency', '')
     last30 = {}
     try:
@@ -140,6 +140,8 @@ def get_account_info() -> dict:
         'status':       _ACCOUNT_STATUS.get(info.get('account_status'), str(info.get('account_status'))),
         'amount_spent': from_minor(info.get('amount_spent'), currency) or '0',
         'timezone':     info.get('timezone_name'),
+        # Meta's smallest allowed daily budget for this account (e.g. ৳126).
+        'min_daily_budget': from_minor(info.get('min_daily_budget'), currency),
         'last_30d': {
             'spend':       last30.get('spend') or '0',
             'reach':       int(last30.get('reach') or 0),
@@ -361,6 +363,39 @@ def _targeting_spec(t: dict, placements: list[str]) -> dict:
     if interests:
         spec['flexible_spec'] = [{'interests': [{'id': i['id'], 'name': i.get('name', '')} for i in interests]}]
     return spec
+
+
+def estimate_delivery(*, goal: str, targeting: dict, placements: list[str]) -> dict:
+    """Meta's estimate for this audience: how many people / views / results
+    a day buys at each daily spend (daily_outcomes_curve), plus the audience
+    size. Spend comes back in major units (৳)."""
+    account, token, page_id = _ads_credentials()
+    _, optimization = GOALS[goal]
+    params = {
+        'optimization_goal': optimization,
+        'targeting_spec': json.dumps(_targeting_spec(targeting, placements)),
+    }
+    if goal in ('MESSAGES', 'ENGAGEMENT'):
+        params['promoted_object'] = json.dumps({'page_id': page_id})
+    currency = _get(account, token, fields='currency').get('currency', '')
+    rows = _get(f'{account}/delivery_estimate', token, **params).get('data') or []
+    row = rows[0] if rows else {}
+    curve = []
+    for p in row.get('daily_outcomes_curve') or []:
+        spend = from_minor(p.get('spend'), currency)
+        curve.append({
+            'spend': float(spend) if spend else 0.0,
+            'reach': int(p.get('reach') or 0),
+            'impressions': int(p.get('impressions') or 0),
+            'actions': int(p.get('actions') or 0),
+        })
+    curve.sort(key=lambda p: p['spend'])
+    return {
+        'ready': bool(row.get('estimate_ready', True)),
+        'audience_lower': row.get('estimate_mau_lower_bound'),
+        'audience_upper': row.get('estimate_mau_upper_bound'),
+        'curve': curve,
+    }
 
 
 def create_boost(*, platform: str, media_id: str, label: str, goal: str, destination: str,
