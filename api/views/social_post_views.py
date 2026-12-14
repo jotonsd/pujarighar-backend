@@ -70,6 +70,9 @@ def list_social_posts(request):
     qs = SocialPost.objects.select_related('posted_by').all()
     trash = [SocialPost.STATUS_DELETED, SocialPost.STATUS_CANCELLED]
     qs = qs.filter(status__in=trash) if request.query_params.get('view') == 'trash' else qs.exclude(status__in=trash)
+    post_type = request.query_params.get('post_type')
+    if post_type in (SocialPost.TYPE_FEED, SocialPost.TYPE_STORY):
+        qs = qs.filter(post_type=post_type)
     page_data, pagination = paginate_queryset(qs, request, default_page_size=20)
     return ApiResponse(message='Social posts retrieved', data=[_serialize(p) for p in page_data], pagination=pagination)
 
@@ -184,9 +187,7 @@ def cancel_social_post(request, pk):
 @api_view(['POST'])
 @permission_classes([IsAuthenticated, IsAdmin])
 def delete_social_post_platform(request, pk, platform):
-    """Delete the live copy of a post from one platform. Facebook: feed
-    posts only (its stories expire on their own after 24h). Instagram:
-    feed posts and stories."""
+    """Delete the live copy of a post (feed post or story) from one platform."""
     if platform not in (sps.FB, sps.IG):
         return _error('Unknown platform', 'platform must be facebook or instagram', 404)
     post = SocialPost.objects.filter(pk=pk).first()
@@ -194,7 +195,7 @@ def delete_social_post_platform(request, pk, platform):
         return _error('Not found', 'Post not found', 404)
     name = 'Facebook' if platform == sps.FB else 'Instagram'
     result = (post.results or {}).get(platform) or {}
-    if result.get('status') != 'ok' or not result.get('ids') or (platform == sps.FB and post.post_type != SocialPost.TYPE_FEED):
+    if result.get('status') != 'ok' or not result.get('ids'):
         return _error('Nothing to delete', f'There is no live {name} post for this entry')
     remove = sps.delete_facebook_post if platform == sps.FB else sps.delete_instagram_media
     try:
