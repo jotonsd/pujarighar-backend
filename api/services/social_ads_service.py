@@ -149,6 +149,29 @@ def get_account_info() -> dict:
     }
 
 
+def get_account_daily(days: int = 30) -> list[dict]:
+    """The ad account's numbers per day (oldest first), for the Ads Center chart.
+    Days with no delivery are filled with zeros so the chart has no gaps."""
+    account, token, _ = _ads_credentials()
+    preset = {7: 'last_7d', 14: 'last_14d', 30: 'last_30d', 90: 'last_90d'}.get(days, 'last_30d')
+    rows = _get(f'{account}/insights', token, date_preset=preset, time_increment=1, limit=100,
+                fields='spend,reach,impressions,clicks,actions').get('data') or []
+    by_day = {}
+    for r in rows:
+        by_day[r.get('date_start')] = {
+            'spend':    float(r.get('spend') or 0),
+            'reach':    int(r.get('reach') or 0),
+            'clicks':   int(r.get('clicks') or 0),
+            'messages': _action(r.get('actions'), 'onsite_conversion.messaging_conversation_started_7d'),
+        }
+    today = timezone.localdate()
+    out = []
+    for i in range(days, 0, -1):  # Meta's last_Nd excludes today
+        day = (today - timedelta(days=i)).isoformat()
+        out.append({'date': day, **by_day.get(day, {'spend': 0, 'reach': 0, 'clicks': 0, 'messages': 0})})
+    return out
+
+
 def search_locations(q: str) -> list[dict]:
     _, token, _ = _ads_credentials()
     body = _get('search', token, type='adgeolocation', q=q, limit=15,

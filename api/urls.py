@@ -289,6 +289,7 @@ urlpatterns = [
     path('social-posts/<uuid:pk>/delete/<str:platform>/', views.delete_social_post_platform, name='social-post-delete-platform'),
     path('social-posts/<uuid:pk>/delete-facebook/',    views.delete_social_post_facebook, name='social-post-delete-facebook'),
     path('social-posts/<uuid:pk>/boost/',             views.boost_social_post,           name='social-post-boost'),
+    path('social-ads/daily/',                         views.ads_account_daily,           name='social-ads-daily'),
     path('social-ads/account/',                       views.ads_account_info,            name='social-ads-account'),
     path('social-posts/ai-caption/',                  views.social_ai_caption,           name='social-ai-caption'),
     path('social-comments/',                          views.list_social_comments,        name='social-comments'),

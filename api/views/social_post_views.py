@@ -263,6 +263,18 @@ def ads_account_info(request):
 
 @api_view(['GET'])
 @permission_classes([IsAuthenticated, IsAdmin])
+def ads_account_daily(request):
+    try:
+        days = int(request.query_params.get('days') or 30)
+    except ValueError:
+        days = 30
+    days = days if days in (7, 14, 30, 90) else 30
+    data, err = _meta_call(ads.get_account_daily, days)
+    return err or ApiResponse(message='Daily', data=data)
+
+
+@api_view(['GET'])
+@permission_classes([IsAuthenticated, IsAdmin])
 def list_social_ads(request):
     status = request.query_params.get('status') or 'all'
     after = request.query_params.get('after') or ''
