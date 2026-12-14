@@ -39,7 +39,13 @@ GOALS = {
     'TRAFFIC':    ('OUTCOME_TRAFFIC',    'LINK_CLICKS'),
     'REACH':      ('OUTCOME_AWARENESS',  'REACH'),
 }
-DESTINATIONS = ('MESSENGER', 'WHATSAPP', 'INSTAGRAM_DIRECT')
+# AUTO = Meta's "Automatic": each person gets the app they're most likely to reply in.
+DESTINATIONS = {
+    'AUTO':             'MESSAGING_INSTAGRAM_DIRECT_MESSENGER_WHATSAPP',
+    'MESSENGER':        'MESSENGER',
+    'WHATSAPP':         'WHATSAPP',
+    'INSTAGRAM_DIRECT': 'INSTAGRAM_DIRECT',
+}
 
 # What counts as a "result" for an ad set's optimisation goal (as Ads Manager shows it).
 _RESULT_ACTION = {
@@ -369,7 +375,7 @@ def create_boost(*, platform: str, media_id: str, label: str, goal: str, destina
         }
         adset['daily_budget' if budget_type == 'DAILY' else 'lifetime_budget'] = to_minor(budget, currency)
         if goal == 'MESSAGES':
-            adset['destination_type'] = destination or 'MESSENGER'
+            adset['destination_type'] = DESTINATIONS.get(destination, DESTINATIONS['AUTO'])
             adset['promoted_object'] = {'page_id': page_id}
         elif goal == 'ENGAGEMENT':
             adset['destination_type'] = 'ON_POST'

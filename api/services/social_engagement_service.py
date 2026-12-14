@@ -1,0 +1,323 @@
+"""Comments inbox, Page/Instagram insights and AI captions for Social Post.
+
+Comments and insights are read live from Meta with the Page access token —
+nothing is stored. Permissions the Page token needs on top of posting:
+  comments: pages_manage_engagement, pages_read_user_content, instagram_manage_comments
+  insights: read_insights, instagram_manage_insights
+
+Meta retired Page "impressions"/"reach" in favour of "views"
+(page_media_view) and Page likes in favour of follows (Nov 2025), so the
+Facebook side uses those. Each metric is fetched on its own, so a renamed
+or not-yet-permitted metric only blanks that one chart.
+"""
+import logging
+import re
+from datetime import datetime, timedelta
+
+import requests
+from django.core.cache import cache
+from django.utils import timezone
+
+from api.models import Product, SiteSetting
+from api.services.social_post_service import (
+    MetaError, _BASE, _check, _credentials, _get, _instagram_account_id, _post,
+)
+
+logger = logging.getLogger(__name__)
+
+FB, IG = 'facebook', 'instagram'
+_COMMENT_ID = re.compile(r'^[0-9_]{3,80}$')
+_INSIGHTS_TTL = 900  # Meta itself refreshes these a few times a day
+
+
+def valid_comment_id(cid: str) -> bool:
+    return bool(_COMMENT_ID.match(cid or ''))
+
+
+def _ig_id(page_id: str, token: str) -> str | None:
+    try:
+        return _instagram_account_id(page_id, token)
+    except MetaError:
+        return None
+
+
+# ── Comments ────────────────────────────────────────────────────────────────────
+
+def _fb_comments(page_id: str, token: str, posts: int) -> list[dict]:
+    body = _get(f'{page_id}/feed', token, limit=posts, fields=(
+        'id,message,created_time,full_picture,permalink_url,'
+        'comments.order(reverse_chronological).limit(25){'
+        'id,message,created_time,from{id,name,picture},is_hidden,can_hide,can_remove,like_count,'
+        'attachment{media{image{src}}},'
+        'comments.limit(10){id,message,created_time,from{id,name}}}'
+    ))
+    out = []
+    for post in body.get('data', []):
+        post_info = {
+            'id': post.get('id'), 'text': (post.get('message') or '')[:200],
+            'thumbnail': post.get('full_picture'), 'url': post.get('permalink_url'),
+        }
+        for c in (post.get('comments') or {}).get('data', []):
+            author = c.get('from') or {}
+            if author.get('id') == page_id:
+                continue  # the Page's own top-level comment
+            replies = [
+                {'id': r.get('id'), 'text': r.get('message') or '', 'created_time': r.get('created_time'),
+                 'author': (r.get('from') or {}).get('name') or '',
+                 'from_page': (r.get('from') or {}).get('id') == page_id}
+                for r in (c.get('comments') or {}).get('data', [])
+            ]
+            out.append({
+                'id': c.get('id'), 'platform': FB,
+                'text': c.get('message') or '',
+                'image': ((c.get('attachment') or {}).get('media') or {}).get('image', {}).get('src'),
+                'author': author.get('name') or '',
+                'author_avatar': ((author.get('picture') or {}).get('data') or {}).get('url'),
+                'created_time': c.get('created_time'),
+                'hidden': bool(c.get('is_hidden')),
+                'can_hide': c.get('can_hide', True),
+                'can_delete': c.get('can_remove', True),
+                'like_count': c.get('like_count') or 0,
+                'replies': replies,
+                'replied': any(r['from_page'] for r in replies),
+                'post': post_info,
+            })
+    return out
+
+
+def _ig_comments(ig_id: str, token: str, posts: int) -> list[dict]:
+    me = _get(ig_id, token, fields='username').get('username', '')
+    body = _get(f'{ig_id}/media', token, limit=posts, fields=(
+        'id,caption,media_type,media_url,thumbnail_url,permalink,timestamp,'
+        'comments.limit(25){id,text,username,timestamp,hidden,like_count,'
+        'replies{id,text,username,timestamp}}'
+    ))
+    out = []
+    for media in body.get('data', []):
+        post_info = {
+            'id': media.get('id'), 'text': (media.get('caption') or '')[:200],
+            'thumbnail': media.get('thumbnail_url') or media.get('media_url'), 'url': media.get('permalink'),
+        }
+        for c in (media.get('comments') or {}).get('data', []):
+            if c.get('username') == me:
+                continue
+            replies = [
+                {'id': r.get('id'), 'text': r.get('text') or '', 'created_time': r.get('timestamp'),
+                 'author': r.get('username') or '', 'from_page': r.get('username') == me}
+                for r in (c.get('replies') or {}).get('data', [])
+            ]
+            out.append({
+                'id': c.get('id'), 'platform': IG,
+                'text': c.get('text') or '', 'image': None,
+                'author': c.get('username') or '', 'author_avatar': None,
+                'created_time': c.get('timestamp'),
+                'hidden': bool(c.get('hidden')),
+                'can_hide': True, 'can_delete': True,
+                'like_count': c.get('like_count') or 0,
+                'replies': replies,
+                'replied': any(r['from_page'] for r in replies),
+                'post': post_info,
+            })
+    return out
+
+
+def _sort_time(value: str | None) -> str:
+    # Meta returns "2026-12-14T10:00:00+0000"; ISO strings in UTC sort correctly.
+    return value or ''
+
+
+def list_comments(platform: str = 'all', status: str = 'all', posts: int = 10) -> dict:
+    """Comments on the latest `posts` posts of each platform, newest first."""
+    page_id, token = _credentials()
+    comments, errors = [], []
+    if platform in ('all', FB):
+        try:
+            comments += _fb_comments(page_id, token, posts)
+        except MetaError as e:
+            errors.append({'platform': FB, 'error': str(e)})
+    if platform in ('all', IG):
+        ig_id = _ig_id(page_id, token)
+        if ig_id:
+            try:
+                comments += _ig_comments(ig_id, token, posts)
+            except MetaError as e:
+                errors.append({'platform': IG, 'error': str(e)})
+    if status == 'unreplied':
+        comments = [c for c in comments if not c['replied'] and not c['hidden']]
+    elif status == 'hidden':
+        comments = [c for c in comments if c['hidden']]
+    comments.sort(key=lambda c: _sort_time(c['created_time']), reverse=True)
+    return {'comments': comments, 'errors': errors}
+
+
+def reply_comment(platform: str, comment_id: str, message: str) -> str:
+    _, token = _credentials()
+    edge = 'comments' if platform == FB else 'replies'
+    return _post(f'{comment_id}/{edge}', token, {'message': message}).get('id', '')
+
+
+def hide_comment(platform: str, comment_id: str, hidden: bool) -> None:
+    _, token = _credentials()
+    key = 'is_hidden' if platform == FB else 'hide'
+    _post(comment_id, token, {key: 'true' if hidden else 'false'})
+
+
+def delete_comment(comment_id: str) -> None:
+    _, token = _credentials()
+    _check(requests.delete(f'{_BASE}/{comment_id}', params={'access_token': token}, timeout=60))
+
+
+# ── Insights ────────────────────────────────────────────────────────────────────
+
+def _day_series(rows: list, shift_back: bool) -> list[dict]:
+    """Meta day values → [{date, value}]. Facebook stamps a day with the
+    *next* midnight (end_time), so those are shifted back one day."""
+    out = []
+    for v in rows:
+        raw = v.get('value')
+        value = sum(raw.values()) if isinstance(raw, dict) else (raw or 0)
+        try:
+            day = datetime.strptime(v['end_time'][:10], '%Y-%m-%d').date()
+        except (KeyError, ValueError):
+            continue
+        if shift_back:
+            day -= timedelta(days=1)
+        out.append({'date': day.isoformat(), 'value': int(value)})
+    return out
+
+
+def _metric(path: str, token: str, metric: str, errors: list, label: str, **params):
+    try:
+        data = _get(path, token, metric=metric, **params).get('data') or []
+        return data[0] if data else {}
+    except MetaError as e:
+        errors.append(f'{label}: {e}')
+        return None
+
+
+def _facebook_insights(page_id: str, token: str, days: int) -> dict:
+    errors: list[str] = []
+    until = timezone.now().date() + timedelta(days=1)
+    since = until - timedelta(days=days)
+    rng = {'period': 'day', 'since': since.isoformat(), 'until': until.isoformat()}
+    series = {}
+    for key, metric in (('views', 'page_media_view'),
+                        ('engagement', 'page_post_engagements'),
+                        ('new_followers', 'page_daily_follows_unique')):
+        row = _metric(f'{page_id}/insights', token, metric, errors, key, **rng)
+        series[key] = _day_series(row.get('values', []), shift_back=True) if row else []
+    followers = None
+    try:
+        info = _get(page_id, token, fields='followers_count,fan_count')
+        followers = info.get('followers_count') or info.get('fan_count')
+    except MetaError as e:
+        errors.append(f'followers: {e}')
+    return {
+        'followers': followers,
+        'series': series,
+        'totals': {k: sum(p['value'] for p in v) for k, v in series.items()},
+        'errors': errors,
+    }
+
+
+def _instagram_insights(ig_id: str, token: str, days: int) -> dict:
+    errors: list[str] = []
+    now = timezone.now()
+    # Instagram allows at most 30 days between since and until.
+    since = int((now - timedelta(days=min(days, 30)) + timedelta(hours=1)).timestamp())
+    until = int(now.timestamp())
+    rng = {'period': 'day', 'since': since, 'until': until}
+
+    series = {}
+    row = _metric(f'{ig_id}/insights', token, 'reach', errors, 'reach', metric_type='time_series', **rng)
+    series['reach'] = _day_series(row.get('values', []), shift_back=False) if row else []
+    row = _metric(f'{ig_id}/insights', token, 'follower_count', errors, 'new_followers', **rng)
+    series['new_followers'] = _day_series(row.get('values', []), shift_back=False) if row else []
+
+    totals = {}
+    for key, metric in (('reach', 'reach'), ('views', 'views'),
+                        ('interactions', 'total_interactions'), ('accounts_engaged', 'accounts_engaged')):
+        row = _metric(f'{ig_id}/insights', token, metric, errors, key, metric_type='total_value', **rng)
+        totals[key] = ((row or {}).get('total_value') or {}).get('value')
+    totals['new_followers'] = sum(p['value'] for p in series['new_followers'])
+
+    followers = None
+    try:
+        followers = _get(ig_id, token, fields='followers_count').get('followers_count')
+    except MetaError as e:
+        errors.append(f'followers: {e}')
+    return {'followers': followers, 'series': series, 'totals': totals, 'errors': errors}
+
+
+def get_insights(days: int, refresh: bool = False) -> dict:
+    days = 30 if days not in (7, 14, 30) else days
+    key = f'social_insights:{days}'
+    if not refresh and (hit := cache.get(key)):
+        return hit
+    page_id, token = _credentials()
+    data = {'days': days, 'facebook': _facebook_insights(page_id, token, days), 'instagram': None,
+            'updated_at': timezone.now().isoformat()}
+    ig_id = _ig_id(page_id, token)
+    if ig_id:
+        data['instagram'] = _instagram_insights(ig_id, token, days)
+    cache.set(key, data, _INSIGHTS_TTL)
+    return data
+
+
+# ── AI caption (Gemini) ─────────────────────────────────────────────────────────
+
+def _product_lines(product_ids: list[int]) -> list[str]:
+    lines = []
+    for p in Product.objects.filter(id__in=product_ids).select_related('category')[:10]:
+        try:
+            price, original = p.effective_price, p.original_price
+        except Exception:
+            price, original = p.unit_price, p.unit_price
+        price_txt = f'৳{price:,.0f}' if price else ''
+        if price and original and original > price:
+            price_txt += f' (আগে ৳{original:,.0f})'
+        desc = re.sub(r'<[^>]+>', ' ', p.description_bn or p.description_en or '')
+        desc = re.sub(r'\s+', ' ', desc).strip()[:300]
+        lines.append(' | '.join(x for x in [
+            f'নাম: {p.name_bn}', f'English: {p.name_en}', f'দাম: {price_txt}' if price_txt else '',
+            f'ক্যাটাগরি: {p.category.name_bn}' if p.category_id else '', f'বিবরণ: {desc}' if desc else '',
+        ] if x))
+    return lines
+
+
+def generate_caption(product_ids: list[int], instruction: str, draft: str, platforms: list[str], link: str) -> str:
+    s = SiteSetting.get()
+    if not s.gemini_api_key:
+        raise RuntimeError('Gemini API key is not set in Settings → AI.')
+    from google import genai
+    from google.genai import types
+
+    products = _product_lines(product_ids)
+    instagram = IG in platforms
+    prompt = '\n'.join(x for x in [
+        'তুমি "পূজারিঘর" (PujariGhar) নামের একটি বাংলাদেশি অনলাইন পূজার সামগ্রীর দোকানের সোশ্যাল মিডিয়া কপিরাইটার।',
+        'একটি ফেসবুক' + (' ও ইনস্টাগ্রাম' if instagram else '') + ' পোস্টের লেখা লেখো।',
+        'নিয়ম:',
+        '- পুরো লেখা বাংলায়, সহজ ও আন্তরিক ভাষায়, ভক্তিভাব বজায় রেখে।',
+        '- শুরুতে মনোযোগ কাড়ার মতো একটি লাইন, তারপর ২–৪ লাইনে পণ্যের মূল দিক; প্রাসঙ্গিক ইমোজি পরিমিত ব্যবহার করো।',
+        '- পণ্যের দাম দেওয়া থাকলে দাম উল্লেখ করো, দাম বানিয়ে লিখবে না, যা দেওয়া নেই তা দাবি করবে না।',
+        '- শেষে অর্ডারের আহ্বান: ইনবক্সে মেসেজ করুন বা ওয়েবসাইট থেকে অর্ডার করুন।',
+        f'- একদম শেষে ৬–১২টি প্রাসঙ্গিক হ্যাশট্যাগ (বাংলা ও ইংরেজি মিলিয়ে), #pujarighar অবশ্যই থাকবে{"; মোট ৩০টির বেশি নয়" if instagram else ""}।',
+        '- কোনো লিংক লিখবে না (লিংক আলাদা যোগ হবে)। শুধু পোস্টের লেখাটুকু দাও — কোনো ব্যাখ্যা, শিরোনাম বা উদ্ধৃতিচিহ্ন নয়।',
+        '- মোট ১২০০ অক্ষরের মধ্যে।',
+        ('পণ্য:\n' + '\n'.join(f'{i + 1}. {line}' for i, line in enumerate(products))) if products else '',
+        f'অতিরিক্ত নির্দেশনা: {instruction.strip()}' if instruction.strip() else '',
+        f'বর্তমান খসড়া (চাইলে এর ভাবনা কাজে লাগাও):\n{draft.strip()[:1500]}' if draft.strip() else '',
+    ] if x)
+
+    client = genai.Client(api_key=s.gemini_api_key, http_options=types.HttpOptions(timeout=30000))
+    response = client.models.generate_content(
+        model=s.gemini_model or 'gemini-3.1-flash-lite',
+        contents=[types.Content(role='user', parts=[types.Part(text=prompt)])],
+    )
+    text = (response.text or '').strip().strip('"').strip()
+    # Models sometimes wrap the answer in a code fence.
+    text = re.sub(r'^```[a-z]*\n?|\n?```$', '', text).strip()
+    if not text:
+        raise RuntimeError('Gemini returned an empty answer — try again.')
+    return text

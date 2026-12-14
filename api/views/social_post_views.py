@@ -309,7 +309,7 @@ def boost_social_post(request, pk):
         return _error('Invalid goal', 'Choose a goal')
     destination = d.get('destination') or ''
     if goal == 'MESSAGES' and destination not in ads.DESTINATIONS:
-        return _error('Invalid destination', 'Choose Messenger, WhatsApp or Instagram DM')
+        return _error('Invalid destination', 'Choose Automatic, Messenger, WhatsApp or Instagram DM')
     budget_type = d.get('budget_type')
     if budget_type not in ('DAILY', 'LIFETIME'):
         return _error('Invalid budget', 'Choose daily or total budget')

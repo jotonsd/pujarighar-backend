@@ -1767,6 +1767,25 @@ class SocialPost(BaseModel):
         return f'{self.post_type} {self.status} {self.platforms}: {self.message[:40]}'
 
 
+class SocialTemplate(BaseModel):
+    """A reusable snippet for the Social Post form: a caption template or a
+    set of hashtags, inserted with one click."""
+    KIND_CAPTION  = 'CAPTION'
+    KIND_HASHTAGS = 'HASHTAGS'
+    KIND_CHOICES = [(KIND_CAPTION, 'Caption'), (KIND_HASHTAGS, 'Hashtag set')]
+
+    name       = models.CharField(max_length=100)
+    kind       = models.CharField(max_length=10, choices=KIND_CHOICES, default=KIND_CAPTION)
+    text       = models.TextField()
+    created_by = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, related_name='social_templates')
+
+    class Meta:
+        ordering = ['kind', 'name']
+
+    def __str__(self):
+        return f'{self.kind}: {self.name}'
+
+
 class Review(BaseModel):
     product     = models.ForeignKey(Product, on_delete=models.CASCADE, related_name='reviews')
     order       = models.ForeignKey(SalesOrder, on_delete=models.SET_NULL, null=True, related_name='reviews')
