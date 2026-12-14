@@ -288,6 +288,11 @@ urlpatterns = [
     path('social-posts/<uuid:pk>/cancel/',             views.cancel_social_post,          name='social-post-cancel'),
     path('social-posts/<uuid:pk>/delete/<str:platform>/', views.delete_social_post_platform, name='social-post-delete-platform'),
     path('social-posts/<uuid:pk>/delete-facebook/',    views.delete_social_post_facebook, name='social-post-delete-facebook'),
+    path('social-posts/<uuid:pk>/boost/',             views.boost_social_post,           name='social-post-boost'),
+    path('social-ads/account/',                       views.ads_account_info,            name='social-ads-account'),
+    path('social-ads/',                               views.list_social_ads,             name='social-ads'),
+    path('social-ads/search/',                        views.ads_search,                  name='social-ads-search'),
+    path('social-ads/campaigns/<str:campaign_id>/action/', views.social_ad_campaign_action, name='social-ad-campaign-action'),
 
     # ─── Marketing exports (admin panel) ────────────────────────────────────────
     path('marketing/product-images-zip/', views.export_product_images_zip, name='marketing-product-images-zip'),

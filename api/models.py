@@ -1767,8 +1767,6 @@ class SocialPost(BaseModel):
         return f'{self.post_type} {self.status} {self.platforms}: {self.message[:40]}'
 
 
-# ─── Reviews ──────────────────────────────────────────────────────────────────
-
 class Review(BaseModel):
     product     = models.ForeignKey(Product, on_delete=models.CASCADE, related_name='reviews')
     order       = models.ForeignKey(SalesOrder, on_delete=models.SET_NULL, null=True, related_name='reviews')
@@ -1874,6 +1872,12 @@ class SiteSetting(models.Model):
     # the app is removed from the Page.
     facebook_page_id = models.CharField(max_length=64, blank=True, default='')
     facebook_page_access_token = models.CharField(max_length=1024, blank=True, default='')
+    # Boosting Social Posts (Meta Marketing API): the ad account to spend
+    # from, and a System User token with ads_management + ads_read that has
+    # the ad account, Page and Instagram account assigned. A Page token
+    # can't create ads.
+    meta_ad_account_id = models.CharField(max_length=64, blank=True, default='')
+    meta_ads_access_token = models.CharField(max_length=1024, blank=True, default='')
 
     class Meta:
         verbose_name = 'Site Setting'

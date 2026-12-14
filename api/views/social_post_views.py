@@ -221,3 +221,149 @@ def delete_social_post_platform(request, pk, platform):
 def delete_social_post_facebook(request, pk):
     # Earlier URL, kept so a not-yet-redeployed website still works.
     return delete_social_post_platform(request, pk, sps.FB)
+
+
+# ── Ads Center (Meta Marketing API) — spends real money, so ADMIN only ───────────
+# Nothing here is stored: every list and number is read live from Meta.
+
+import re  # noqa: E402
+from decimal import Decimal, InvalidOperation  # noqa: E402
+
+from api.services import social_ads_service as ads  # noqa: E402
+
+_CAMPAIGN_ID = re.compile(r'^\d{5,30}$')
+
+
+def _meta_call(fn, *args, **kwargs):
+    try:
+        return fn(*args, **kwargs), None
+    except sps.MetaError as e:
+        return None, _error('Meta refused the request', str(e), 502)
+    except Exception as e:
+        logger.error(f'Meta ads call failed: {e}', exc_info=True)
+        return None, _error('Could not reach Meta', str(e), 502)
+
+
+def _post_lookup() -> dict[str, str]:
+    """Meta post / media id → our SocialPost id, so ads of posts made here link back."""
+    lookup = {}
+    for pk, results in SocialPost.objects.exclude(results={}).values_list('id', 'results'):
+        for r in (results or {}).values():
+            for mid in (r or {}).get('ids') or []:
+                lookup[str(mid)] = str(pk)
+    return lookup
+
+
+@api_view(['GET'])
+@permission_classes([IsAuthenticated, IsAdmin])
+def ads_account_info(request):
+    data, err = _meta_call(ads.get_account_info)
+    return err or ApiResponse(message='Ad account', data=data)
+
+
+@api_view(['GET'])
+@permission_classes([IsAuthenticated, IsAdmin])
+def list_social_ads(request):
+    status = request.query_params.get('status') or 'all'
+    after = request.query_params.get('after') or ''
+    try:
+        limit = int(request.query_params.get('limit') or 20)
+    except ValueError:
+        limit = 20
+    data, err = _meta_call(ads.list_ads, status, after, limit)
+    if err:
+        return err
+    lookup = _post_lookup()
+    for ad in data['ads']:
+        c = ad['creative']
+        ad['post_id'] = lookup.get(c['story_id']) or lookup.get(c['instagram_media_id'])
+    return ApiResponse(message='Ads', data=data)
+
+
+@api_view(['GET'])
+@permission_classes([IsAuthenticated, IsAdmin])
+def ads_search(request):
+    q = (request.query_params.get('q') or '').strip()
+    kind = request.query_params.get('type')
+    if len(q) < 2 or kind not in ('location', 'interest'):
+        return ApiResponse(message='Search', data=[])
+    data, err = _meta_call(ads.search_locations if kind == 'location' else ads.search_interests, q)
+    return err or ApiResponse(message='Search', data=data)
+
+
+@api_view(['POST'])
+@permission_classes([IsAuthenticated, IsAdmin])
+def boost_social_post(request, pk):
+    post = SocialPost.objects.filter(pk=pk).first()
+    if not post:
+        return _error('Not found', 'Post not found', 404)
+    if post.post_type != SocialPost.TYPE_FEED:
+        return _error('Not supported', 'Only feed posts can be boosted, not stories')
+    d = request.data
+    platform = d.get('platform')
+    result = (post.results or {}).get(platform) or {}
+    if platform not in post.platforms or result.get('status') != 'ok' or not result.get('ids'):
+        return _error('Not live', 'This post is not live on that platform')
+    goal = d.get('goal')
+    if goal not in ads.GOALS:
+        return _error('Invalid goal', 'Choose a goal')
+    destination = d.get('destination') or ''
+    if goal == 'MESSAGES' and destination not in ads.DESTINATIONS:
+        return _error('Invalid destination', 'Choose Messenger, WhatsApp or Instagram DM')
+    budget_type = d.get('budget_type')
+    if budget_type not in ('DAILY', 'LIFETIME'):
+        return _error('Invalid budget', 'Choose daily or total budget')
+    try:
+        budget = Decimal(str(d.get('budget')))
+        days = int(d.get('days') or 0)
+    except (InvalidOperation, TypeError, ValueError):
+        return _error('Invalid budget', 'Budget and days must be numbers')
+    if not budget.is_finite() or budget <= 0:
+        return _error('Invalid budget', 'Budget must be more than 0')
+    if days < 1 or days > 90:
+        return _error('Invalid duration', 'Duration must be 1-90 days')
+    targeting = d.get('targeting') or {}
+    if not isinstance(targeting, dict):
+        return _error('Invalid targeting', 'targeting must be an object')
+    try:
+        age_min, age_max = int(targeting.get('age_min', 13)), int(targeting.get('age_max', 65))
+    except (TypeError, ValueError):
+        return _error('Invalid age', 'Age must be a number')
+    if not (13 <= age_min <= age_max <= 65):
+        return _error('Invalid age', 'Age must be between 13 and 65')
+    if age_min < 18 and (targeting.get('interests') or targeting.get('genders') in ([1], [2])):
+        return _error('Not allowed by Meta', 'Interest or gender targeting needs minimum age 18 or more')
+    placements = [p for p in (d.get('placements') or []) if p in ('facebook', 'instagram')] or ['facebook', 'instagram']
+
+    account, err = _meta_call(ads.get_account_info)
+    if err:
+        return err
+    if account['status'] != 'ACTIVE':
+        return _error('Ad account not active', f"Ad account status: {account['status']}")
+
+    label = (post.message or '').strip().splitlines()[0] if (post.message or '').strip() else ''
+    campaign_id, err = _meta_call(
+        ads.create_boost, platform=platform, media_id=str(result['ids'][0]), label=label, goal=goal,
+        destination=destination, budget_type=budget_type, budget=budget, currency=account['currency'], days=days,
+        targeting={**targeting, 'age_min': age_min, 'age_max': age_max}, placements=placements,
+    )
+    if err:
+        return err
+    logger.info(f'Boost of post {post.id} by {request.user.email}: campaign {campaign_id}, '
+                f'{budget} {account["currency"]} {budget_type} x {days}d')
+    return ApiResponse(message='Boost created', data={'campaign_id': campaign_id}, status_code=201)
+
+
+@api_view(['POST'])
+@permission_classes([IsAuthenticated, IsAdmin])
+def social_ad_campaign_action(request, campaign_id):
+    if not _CAMPAIGN_ID.match(campaign_id):
+        return _error('Invalid campaign', 'Invalid campaign id')
+    action = request.data.get('action')
+    if action not in ('pause', 'resume', 'stop'):
+        return _error('Invalid action', 'action must be pause, resume or stop')
+    _, err = _meta_call(ads.set_campaign_status, campaign_id, action)
+    if err:
+        return err
+    logger.info(f'Ad campaign {campaign_id} {action} by {request.user.email}')
+    return ApiResponse(message='Updated', data={'campaign_id': campaign_id, 'action': action})

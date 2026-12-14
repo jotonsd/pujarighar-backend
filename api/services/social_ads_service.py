@@ -1,0 +1,415 @@
+"""Ads Center: boosting posts and reading ads with Meta's Marketing API.
+
+Nothing about ads is stored in our database. Every list, status and number
+is read live from the ad account, so ads created anywhere (the Boost button
+in the Facebook/Instagram app, Ads Manager, or this admin) show up the same.
+
+A boost = one campaign → one ad set → one ad whose creative is the existing
+post (Facebook: object_story_id; Instagram: source_instagram_media_id), the
+same thing the Boost button creates.
+
+Credentials (Settings → Facebook & Instagram → Ads): the ad account id and a
+System User token with ads_management + ads_read, with the ad account, the
+Page and the Instagram account assigned to that system user.
+
+Money sent to Meta is in the account currency's minor unit (poisha / cents).
+Meta's own numbers lag by roughly 15-30 minutes.
+"""
+import json
+import logging
+from datetime import datetime, timedelta
+from decimal import Decimal
+
+import requests
+from django.utils import timezone
+
+from api.models import SiteSetting
+from api.services.social_post_service import MetaError, _BASE, _check, _instagram_account_id
+
+logger = logging.getLogger(__name__)
+
+_TIMEOUT = 60
+# Currencies with no minor unit (Meta's "offset" of 1 rather than 100).
+_ZERO_DECIMAL = {'JPY', 'KRW', 'VND', 'CLP', 'COP', 'CRC', 'HUF', 'ISK', 'IDR', 'PYG', 'TWD'}
+
+GOALS = {
+    # goal: (objective, optimization_goal)
+    'MESSAGES':   ('OUTCOME_ENGAGEMENT', 'CONVERSATIONS'),
+    'ENGAGEMENT': ('OUTCOME_ENGAGEMENT', 'POST_ENGAGEMENT'),
+    'TRAFFIC':    ('OUTCOME_TRAFFIC',    'LINK_CLICKS'),
+    'REACH':      ('OUTCOME_AWARENESS',  'REACH'),
+}
+DESTINATIONS = ('MESSENGER', 'WHATSAPP', 'INSTAGRAM_DIRECT')
+
+# What counts as a "result" for an ad set's optimisation goal (as Ads Manager shows it).
+_RESULT_ACTION = {
+    'CONVERSATIONS':       'onsite_conversion.messaging_conversation_started_7d',
+    'POST_ENGAGEMENT':     'post_engagement',
+    'LINK_CLICKS':         'link_click',
+    'LANDING_PAGE_VIEWS':  'landing_page_view',
+    'THRUPLAY':            'video_view',
+    'PAGE_LIKES':          'like',
+    'LEAD_GENERATION':     'lead',
+    'OFFSITE_CONVERSIONS': 'offsite_conversion',
+}
+
+# effective_status values to ask for (Meta leaves out ARCHIVED unless asked).
+_STATUS_FILTERS = {
+    'all':      ['ACTIVE', 'PAUSED', 'CAMPAIGN_PAUSED', 'ADSET_PAUSED', 'PENDING_REVIEW', 'IN_PROCESS',
+                 'PREAPPROVED', 'DISAPPROVED', 'WITH_ISSUES', 'PENDING_BILLING_INFO', 'ARCHIVED'],
+    'active':   ['ACTIVE', 'PENDING_REVIEW', 'IN_PROCESS', 'PREAPPROVED'],
+    'paused':   ['PAUSED', 'CAMPAIGN_PAUSED', 'ADSET_PAUSED'],
+    'issues':   ['DISAPPROVED', 'WITH_ISSUES', 'PENDING_BILLING_INFO'],
+    'archived': ['ARCHIVED'],
+}
+
+_AD_FIELDS = ','.join([
+    'id', 'name', 'effective_status', 'configured_status', 'created_time', 'ad_review_feedback',
+    'campaign{id,name,objective,status,effective_status,daily_budget,lifetime_budget,start_time,stop_time}',
+    'adset{id,daily_budget,lifetime_budget,budget_remaining,start_time,end_time,optimization_goal,destination_type,targeting}',
+    'creative{id,effective_object_story_id,effective_instagram_media_id,thumbnail_url,image_url,body,title,instagram_permalink_url}',
+    'insights.date_preset(maximum){spend,reach,impressions,frequency,clicks,inline_link_clicks,ctr,cpm,actions}',
+])
+
+
+# ── Credentials / HTTP ──────────────────────────────────────────────────────────
+
+def _ads_credentials() -> tuple[str, str, str]:
+    s = SiteSetting.get()
+    if not s.meta_ad_account_id or not s.meta_ads_access_token:
+        raise MetaError('Ad Account ID and Ads token are not set in Settings → Facebook & Instagram.')
+    if not s.facebook_page_id:
+        raise MetaError('Facebook Page ID is not set in Settings → Facebook & Instagram.')
+    account = s.meta_ad_account_id.strip()
+    if not account.startswith('act_'):
+        account = f'act_{account}'
+    return account, s.meta_ads_access_token, s.facebook_page_id
+
+
+def _get(path: str, token: str, **params) -> dict:
+    return _check(requests.get(f'{_BASE}/{path}', params={**params, 'access_token': token}, timeout=_TIMEOUT))
+
+
+def _post(path: str, token: str, data: dict) -> dict:
+    payload = {k: (json.dumps(v) if isinstance(v, (dict, list)) else v) for k, v in data.items()}
+    return _check(requests.post(f'{_BASE}/{path}', data={**payload, 'access_token': token}, timeout=_TIMEOUT))
+
+
+def _delete(path: str, token: str) -> None:
+    _check(requests.delete(f'{_BASE}/{path}', params={'access_token': token}, timeout=_TIMEOUT))
+
+
+def to_minor(amount: Decimal, currency: str) -> int:
+    return int(amount) if currency.upper() in _ZERO_DECIMAL else int((amount * 100).quantize(Decimal('1')))
+
+
+def from_minor(value, currency: str) -> str | None:
+    if value in (None, '', '0', 0):
+        return None
+    v = Decimal(str(value))
+    return str(v if currency.upper() in _ZERO_DECIMAL else v / 100)
+
+
+# ── Account + targeting search ─────────────────────────────────────────────────
+
+_ACCOUNT_STATUS = {1: 'ACTIVE', 2: 'DISABLED', 3: 'UNSETTLED', 7: 'PENDING_RISK_REVIEW',
+                   8: 'PENDING_SETTLEMENT', 9: 'IN_GRACE_PERIOD', 100: 'PENDING_CLOSURE', 101: 'CLOSED'}
+
+
+def get_account_info() -> dict:
+    account, token, _ = _ads_credentials()
+    info = _get(account, token, fields='name,currency,account_status,amount_spent,timezone_name')
+    currency = info.get('currency', '')
+    last30 = {}
+    try:
+        rows = _get(f'{account}/insights', token, date_preset='last_30d',
+                    fields='spend,reach,impressions,clicks').get('data') or []
+        last30 = rows[0] if rows else {}
+    except MetaError as e:
+        logger.info(f'Account insights unavailable: {e}')
+    return {
+        'id':           account,
+        'name':         info.get('name'),
+        'currency':     currency,
+        'status':       _ACCOUNT_STATUS.get(info.get('account_status'), str(info.get('account_status'))),
+        'amount_spent': from_minor(info.get('amount_spent'), currency) or '0',
+        'timezone':     info.get('timezone_name'),
+        'last_30d': {
+            'spend':       last30.get('spend') or '0',
+            'reach':       int(last30.get('reach') or 0),
+            'impressions': int(last30.get('impressions') or 0),
+            'clicks':      int(last30.get('clicks') or 0),
+        },
+    }
+
+
+def search_locations(q: str) -> list[dict]:
+    _, token, _ = _ads_credentials()
+    body = _get('search', token, type='adgeolocation', q=q, limit=15,
+                location_types=json.dumps(['country', 'region', 'city']))
+    return [
+        {'key': x.get('key'), 'name': x.get('name'), 'type': x.get('type'),
+         'region': x.get('region'), 'country_code': x.get('country_code'), 'country_name': x.get('country_name')}
+        for x in body.get('data', [])
+    ]
+
+
+def search_interests(q: str) -> list[dict]:
+    _, token, _ = _ads_credentials()
+    body = _get('search', token, type='adinterest', q=q, limit=20)
+    return [
+        {'id': x.get('id'), 'name': x.get('name'),
+         'audience_size': x.get('audience_size_upper_bound') or x.get('audience_size')}
+        for x in body.get('data', [])
+    ]
+
+
+# ── Reading ads ─────────────────────────────────────────────────────────────────
+
+def _action(actions: list | None, action_type: str) -> int:
+    for a in actions or []:
+        if a.get('action_type') == action_type:
+            try:
+                return int(float(a.get('value', 0)))
+            except (TypeError, ValueError):
+                return 0
+    return 0
+
+
+def _parse_time(value: str | None) -> datetime | None:
+    if not value:
+        return None
+    try:
+        return datetime.strptime(value, '%Y-%m-%dT%H:%M:%S%z')
+    except ValueError:
+        return None
+
+
+def _targeting_summary(t: dict | None) -> dict:
+    t = t or {}
+    geo = t.get('geo_locations') or {}
+    places = list(geo.get('countries') or [])
+    places += [r.get('name') or r.get('key') for r in geo.get('regions') or []]
+    places += [c.get('name') or c.get('key') for c in geo.get('cities') or []]
+    interests = [i.get('name') for spec in t.get('flexible_spec') or [] for i in spec.get('interests') or []]
+    return {
+        'locations': [p for p in places if p],
+        'age_min':   t.get('age_min'),
+        'age_max':   t.get('age_max'),
+        'genders':   t.get('genders') or [],
+        'interests': [i for i in interests if i],
+        'platforms': t.get('publisher_platforms') or [],
+    }
+
+
+def _shape_ad(ad: dict, currency: str) -> dict:
+    campaign = ad.get('campaign') or {}
+    adset = ad.get('adset') or {}
+    creative = ad.get('creative') or {}
+    row = ((ad.get('insights') or {}).get('data') or [{}])[0]
+    actions = row.get('actions')
+
+    goal = adset.get('optimization_goal') or ''
+    spend = Decimal(str(row.get('spend') or 0))
+    reach = int(row.get('reach') or 0)
+    if goal in ('REACH', 'IMPRESSIONS', 'AD_RECALL_LIFT'):
+        results, result_type = reach, 'reach'
+    else:
+        result_type = _RESULT_ACTION.get(goal, 'post_engagement')
+        results = _action(actions, result_type)
+
+    if adset.get('daily_budget') or campaign.get('daily_budget'):
+        budget_type, budget = 'DAILY', from_minor(adset.get('daily_budget') or campaign.get('daily_budget'), currency)
+    else:
+        budget_type, budget = 'LIFETIME', from_minor(adset.get('lifetime_budget') or campaign.get('lifetime_budget'), currency)
+
+    end = _parse_time(adset.get('end_time') or campaign.get('stop_time'))
+    status = ad.get('effective_status') or ''
+    # Meta keeps a finished schedule "ACTIVE"; show it the way Ads Manager does.
+    delivery = 'COMPLETED' if status == 'ACTIVE' and end and end < timezone.now() else status
+
+    feedback = []
+    for section in (ad.get('ad_review_feedback') or {}).values():
+        if isinstance(section, dict):
+            feedback += [f'{k}: {v}' for k, v in section.items()]
+
+    story_id = creative.get('effective_object_story_id') or ''
+    return {
+        'id':                ad.get('id'),
+        'name':              ad.get('name'),
+        'created_time':      ad.get('created_time'),
+        'effective_status':  status,
+        'delivery':          delivery,
+        'review_feedback':   feedback,
+        'campaign': {
+            'id': campaign.get('id'), 'name': campaign.get('name'),
+            'objective': campaign.get('objective'), 'status': campaign.get('status'),
+        },
+        'goal':             goal,
+        'destination':      adset.get('destination_type') or '',
+        'budget_type':      budget_type,
+        'budget':           budget,
+        'budget_remaining': from_minor(adset.get('budget_remaining'), currency),
+        'currency':         currency,
+        'start_time':       adset.get('start_time') or campaign.get('start_time'),
+        'end_time':         adset.get('end_time') or campaign.get('stop_time'),
+        'targeting':        _targeting_summary(adset.get('targeting')),
+        'creative': {
+            'story_id':           story_id,
+            'instagram_media_id': creative.get('effective_instagram_media_id') or '',
+            'thumbnail':          creative.get('image_url') or creative.get('thumbnail_url'),
+            'body':               creative.get('body') or '',
+            'title':              creative.get('title') or '',
+            'post_url':           f'https://www.facebook.com/{story_id}' if story_id else (creative.get('instagram_permalink_url') or ''),
+        },
+        'insights': {
+            'spend':           str(spend),
+            'reach':           reach,
+            'impressions':     int(row.get('impressions') or 0),
+            'frequency':       row.get('frequency'),
+            'clicks':          int(row.get('clicks') or 0),
+            'link_clicks':     int(row.get('inline_link_clicks') or 0),
+            'ctr':             row.get('ctr'),
+            'cpm':             row.get('cpm'),
+            'results':         results,
+            'result_type':     result_type,
+            'cost_per_result': str((spend / results).quantize(Decimal('0.01'))) if results else None,
+            'reactions':       _action(actions, 'post_reaction'),
+            'comments':        _action(actions, 'comment'),
+            'shares':          _action(actions, 'post'),
+            'messages':        _action(actions, 'onsite_conversion.messaging_conversation_started_7d'),
+            'engagement':      _action(actions, 'post_engagement'),
+        },
+    }
+
+
+def list_ads(status: str = 'all', after: str = '', limit: int = 20) -> dict:
+    """One page of the ad account's ads, newest first, with lifetime numbers."""
+    account, token, _ = _ads_credentials()
+    currency = _get(account, token, fields='currency').get('currency', '')
+    params = {
+        'fields': _AD_FIELDS,
+        'limit': max(1, min(limit, 50)),
+        'effective_status': json.dumps(_STATUS_FILTERS.get(status, _STATUS_FILTERS['all'])),
+    }
+    if after:
+        params['after'] = after
+    body = _get(f'{account}/ads', token, **params)
+    paging = body.get('paging') or {}
+    return {
+        'ads':  [_shape_ad(a, currency) for a in body.get('data', [])],
+        'next': (paging.get('cursors') or {}).get('after') if paging.get('next') else None,
+    }
+
+
+# ── Creating a boost ────────────────────────────────────────────────────────────
+
+def _targeting_spec(t: dict, placements: list[str]) -> dict:
+    """The admin's choices → Meta's targeting spec."""
+    geo: dict = {}
+    for loc in t.get('locations') or []:
+        kind = loc.get('type')
+        if kind == 'country':
+            geo.setdefault('countries', []).append(loc['key'])
+        elif kind == 'region':
+            geo.setdefault('regions', []).append({'key': loc['key']})
+        elif kind == 'city':
+            geo.setdefault('cities', []).append({'key': loc['key'], 'radius': 25, 'distance_unit': 'kilometer'})
+    if not geo:
+        geo = {'countries': ['BD']}
+    spec: dict = {
+        'geo_locations': geo,
+        'age_min': int(t.get('age_min') or 13),
+        'age_max': int(t.get('age_max') or 65),
+        'publisher_platforms': placements,
+        # Respect exactly what the admin chose instead of letting Meta widen it.
+        'targeting_automation': {'advantage_audience': 0},
+    }
+    genders = t.get('genders') or []
+    if genders in ([1], [2]):
+        spec['genders'] = genders
+    interests = t.get('interests') or []
+    if interests:
+        spec['flexible_spec'] = [{'interests': [{'id': i['id'], 'name': i.get('name', '')} for i in interests]}]
+    return spec
+
+
+def create_boost(*, platform: str, media_id: str, label: str, goal: str, destination: str,
+                 budget_type: str, budget: Decimal, currency: str, days: int,
+                 targeting: dict, placements: list[str]) -> str:
+    """Creates campaign → ad set → creative → ad for a live post and returns
+    the campaign id. On any failure the half-made campaign is deleted again
+    and MetaError is raised."""
+    account, token, page_id = _ads_credentials()
+    objective, optimization = GOALS[goal]
+    start = timezone.now() + timedelta(minutes=2)
+    name = f'PujariGhar boost · {label[:40] or "Social post"} · {timezone.localtime(start):%d %b %H:%M}'
+
+    campaign_id = None
+    try:
+        campaign_id = _post(f'{account}/campaigns', token, {
+            'name': name,
+            'objective': objective,
+            'status': 'PAUSED',
+            'special_ad_categories': [],
+            # Budget lives on the ad set (no campaign budget optimisation).
+            'is_adset_budget_sharing_enabled': 'false',
+        })['id']
+
+        adset: dict = {
+            'name': name,
+            'campaign_id': campaign_id,
+            'billing_event': 'IMPRESSIONS',
+            'optimization_goal': optimization,
+            'bid_strategy': 'LOWEST_COST_WITHOUT_CAP',
+            'targeting': _targeting_spec(targeting, placements),
+            'start_time': start.isoformat(),
+            'end_time': (start + timedelta(days=days)).isoformat(),
+            'status': 'ACTIVE',
+        }
+        adset['daily_budget' if budget_type == 'DAILY' else 'lifetime_budget'] = to_minor(budget, currency)
+        if goal == 'MESSAGES':
+            adset['destination_type'] = destination or 'MESSENGER'
+            adset['promoted_object'] = {'page_id': page_id}
+        elif goal == 'ENGAGEMENT':
+            adset['destination_type'] = 'ON_POST'
+            adset['promoted_object'] = {'page_id': page_id}
+        adset_id = _post(f'{account}/adsets', token, adset)['id']
+
+        creative: dict = {'name': name}
+        if platform == 'facebook':
+            creative['object_story_id'] = media_id
+        else:
+            creative['object_id'] = page_id
+            creative['source_instagram_media_id'] = media_id
+        if 'instagram' in placements or platform == 'instagram':
+            try:
+                creative['instagram_user_id'] = _instagram_account_id(page_id, SiteSetting.get().facebook_page_access_token)
+            except MetaError:
+                pass
+        creative_id = _post(f'{account}/adcreatives', token, creative)['id']
+
+        _post(f'{account}/ads', token, {
+            'name': name,
+            'adset_id': adset_id,
+            'creative': {'creative_id': creative_id},
+            'status': 'ACTIVE',
+        })
+        _post(campaign_id, token, {'status': 'ACTIVE'})
+        return campaign_id
+    except Exception:
+        if campaign_id:
+            try:
+                _delete(campaign_id, token)  # takes the ad set and ad with it
+            except Exception as e:
+                logger.warning(f'Boost cleanup of campaign {campaign_id} failed: {e}')
+        raise
+
+
+# ── Controls ────────────────────────────────────────────────────────────────────
+
+def set_campaign_status(campaign_id: str, action: str) -> None:
+    """pause / resume / stop. Stop archives the campaign: it can't be resumed
+    afterwards, but it and its numbers stay visible (under "archived")."""
+    _, token, _ = _ads_credentials()
+    _post(campaign_id, token, {'status': {'pause': 'PAUSED', 'resume': 'ACTIVE', 'stop': 'ARCHIVED'}[action]})
