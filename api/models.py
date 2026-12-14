@@ -1740,10 +1740,11 @@ class SocialPost(BaseModel):
     PLATFORM_FACEBOOK  = 'facebook'
     PLATFORM_INSTAGRAM = 'instagram'
 
+    # Hashtags are typed inside the message itself.
     message      = models.TextField(blank=True)
-    hashtags     = models.CharField(max_length=1000, blank=True)
     link         = models.URLField(max_length=500, blank=True)
-    product      = models.ForeignKey('Product', null=True, blank=True, on_delete=models.SET_NULL, related_name='social_posts')
+    # Products the post was built from (the picker allows several).
+    product_ids  = models.JSONField(default=list, blank=True)
     post_type    = models.CharField(max_length=8, choices=TYPE_CHOICES, default=TYPE_FEED)
     platforms    = models.JSONField(default=list)
     images       = models.JSONField(default=list, blank=True)

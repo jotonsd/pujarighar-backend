@@ -25,6 +25,7 @@ gunicorn workers never publish the same post twice.
 """
 import logging
 import os
+import re
 import threading
 import time
 from datetime import timedelta
@@ -172,20 +173,8 @@ def _public_url(path: str) -> str:
     return url if url.startswith('http') else f'{settings.BACKEND_URL}{url}'
 
 
-def compose_caption(message: str, hashtags: str) -> str:
-    return '\n\n'.join(part for part in (message.strip(), hashtags.strip()) if part)
-
-
-def normalize_hashtags(raw: str) -> list[str]:
-    tags = []
-    for word in raw.replace(',', ' ').split():
-        word = word.strip()
-        if not word:
-            continue
-        tag = word if word.startswith('#') else f'#{word}'
-        if len(tag) > 1 and tag not in tags:
-            tags.append(tag)
-    return tags
+def count_hashtags(text: str) -> int:
+    return len(re.findall(r'(?<![\w&])#\w+', text))
 
 
 # ── Facebook ────────────────────────────────────────────────────────────────────
@@ -211,7 +200,7 @@ def _fb_permalink(post_id: str, token: str) -> str:
 
 def _publish_facebook(post: SocialPost, photos: list[bytes]) -> dict:
     page_id, token = _credentials()
-    caption = compose_caption(post.message, post.hashtags)
+    caption = post.message.strip()
 
     if post.post_type == SocialPost.TYPE_STORY:
         ids = []
@@ -286,7 +275,7 @@ def _publish_instagram(post: SocialPost, photos: list[bytes]) -> dict:
             username = _get(ig_id, token, fields='username').get('username')
             return {'status': 'ok', 'ids': ids, 'url': f'https://www.instagram.com/{username}/' if username else ''}
 
-        caption = compose_caption(post.message, post.hashtags)
+        caption = post.message.strip()
         if len(urls) == 1:
             container = _post(f'{ig_id}/media', token, {'image_url': urls[0], 'caption': caption})['id']
         else:

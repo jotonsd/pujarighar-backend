@@ -33,10 +33,8 @@ def _serialize(p: SocialPost) -> dict:
     return {
         'id':           str(p.id),
         'message':      p.message,
-        'hashtags':     p.hashtags,
         'link':         p.link,
-        'product_id':   p.product_id,
-        'product_name': p.product.name_bn if p.product else None,
+        'product_ids':  p.product_ids,
         'post_type':    p.post_type,
         'platforms':    p.platforms,
         'images':       [{'source': i.get('source'), 'url': i.get('url') or None} for i in p.images],
@@ -69,7 +67,7 @@ def social_connection_info(request):
 @api_view(['GET'])
 @permission_classes([IsAuthenticated, has_permission('social_posts', 'view')])
 def list_social_posts(request):
-    qs = SocialPost.objects.select_related('posted_by', 'product').all()
+    qs = SocialPost.objects.select_related('posted_by').all()
     page_data, pagination = paginate_queryset(qs, request, default_page_size=20)
     return ApiResponse(message='Social posts retrieved', data=[_serialize(p) for p in page_data], pagination=pagination)
 
@@ -89,15 +87,12 @@ def create_social_post(request):
         return _error('Invalid post type', 'post_type must be FEED or STORY')
 
     message = (d.get('message') or '').strip()
-    tags = sps.normalize_hashtags(d.get('hashtags') or '')
-    hashtags = ' '.join(tags)
     link = (d.get('link') or '').strip()
     if link and not link.startswith(('http://', 'https://')):
         return _error('Invalid link', 'Link must start with http:// or https://')
 
-    product = None
-    if d.get('product_id'):
-        product = Product.objects.filter(pk=d.get('product_id')).first()
+    raw_pids = [int(i) for i in getlist('product_ids') if str(i).isdigit()]
+    product_ids = list(Product.objects.filter(pk__in=raw_pids).values_list('pk', flat=True))
 
     image_ids = [int(i) for i in getlist('product_image_ids') if str(i).isdigit()]
     found = {img.id: img for img in ProductImage.objects.filter(id__in=image_ids)}
@@ -116,9 +111,9 @@ def create_social_post(request):
     if not photo_count and not message and not link:
         return _error('Nothing to post', 'Write a message, add a link or attach a photo')
     if sps.IG in platforms and post_type == SocialPost.TYPE_FEED:
-        if len(tags) > MAX_HASHTAGS_INSTAGRAM:
+        if sps.count_hashtags(message) > MAX_HASHTAGS_INSTAGRAM:
             return _error('Too many hashtags', f'Instagram allows at most {MAX_HASHTAGS_INSTAGRAM} hashtags')
-        if len(sps.compose_caption(message, hashtags)) > MAX_CAPTION_INSTAGRAM:
+        if len(message) > MAX_CAPTION_INSTAGRAM:
             return _error('Text too long', f'Instagram captions are limited to {MAX_CAPTION_INSTAGRAM} characters')
 
     now = timezone.now()
@@ -150,7 +145,7 @@ def create_social_post(request):
         return _error('Invalid photo', 'One of the photos could not be read as an image')
 
     post = SocialPost.objects.create(
-        message=message, hashtags=hashtags, link=link, product=product,
+        message=message, link=link, product_ids=product_ids,
         post_type=post_type, platforms=platforms, images=images,
         scheduled_at=scheduled_at, is_scheduled=is_scheduled, posted_by=request.user,
     )
