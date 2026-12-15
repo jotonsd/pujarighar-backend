@@ -91,7 +91,8 @@ def list_social_posts(request):
         qs = qs.filter(status=SocialPost.STATUS_SCHEDULED).order_by('scheduled_at')
     else:
         # Drafts live only in the AI plan section until approved.
-        qs = qs.exclude(status__in=[*trash, SocialPost.STATUS_DRAFT])
+        # Posts planned for later only in the scheduled list; one sent with "post now" shows at once.
+        qs = qs.exclude(status__in=[*trash, SocialPost.STATUS_DRAFT]).exclude(status=SocialPost.STATUS_SCHEDULED, is_scheduled=True)
     post_type = request.query_params.get('post_type')
     if post_type in (SocialPost.TYPE_FEED, SocialPost.TYPE_STORY):
         qs = qs.filter(post_type=post_type)
