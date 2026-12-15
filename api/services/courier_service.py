@@ -12,7 +12,7 @@ from api.services import mail_service
 from api.services.courier.registry import get_courier_service
 from api.services.notification_recipients import get_notified_users
 from api.services.notification_ws import broadcast_notifications
-from api.services.order_service import OrderService
+from api.services.order_service import OrderService, ensure_receipt_reviewed
 from api.services.system_users import get_courier_system_user
 from api.services.telegram_service import send_courier_telegram_message
 from api.utils.journal_number import next_entry_number
@@ -58,6 +58,7 @@ class CourierService:
                 'message_en': 'Active courier provider not found',
             })
 
+        ensure_receipt_reviewed(order)
         service = get_courier_service(provider)
         try:
             result = service.create_order(order, weight, note)

@@ -1004,6 +1004,10 @@ class SalesOrder(BaseModel):
     # gap between subtotal+delivery and grand_total.
     gateway_charge_amount = models.DecimalField(max_digits=8, decimal_places=2, default=0)
     grand_total         = models.DecimalField(max_digits=12, decimal_places=2)
+    # When staff last made a Bangla QR pay link for an order that wasn't placed
+    # as MANUAL_QR (e.g. COD). Without it the public pay-qr page takes no
+    # receipt, so nobody can put a stranger's COD order into review.
+    qr_link_sent_at     = models.DateTimeField(null=True, blank=True)
     cashback_amount     = models.DecimalField(max_digits=8,  decimal_places=2, default=0)
     cashback_used       = models.DecimalField(max_digits=8,  decimal_places=2, default=0)
     notes_bn            = models.TextField(blank=True)
@@ -1166,6 +1170,10 @@ class ManualPaymentProof(models.Model):
     # the single most useful cross-check field for an admin reviewing a
     # receipt screenshot against their own transaction history.
     sender_number  = models.CharField(max_length=20, blank=True)
+    # The order's method before a receipt sent through a QR pay link turned it
+    # into MANUAL_QR; put back if the receipt is rejected, so a COD order is
+    # collected on delivery again. Blank = placed as MANUAL_QR.
+    previous_payment_method = models.CharField(max_length=10, blank=True, default='')
     status         = models.CharField(max_length=10, choices=STATUS_CHOICES, default='PENDING')
     admin_note     = models.TextField(blank=True)
     reviewed_by    = models.ForeignKey(User, null=True, blank=True, on_delete=models.SET_NULL, related_name='+')

@@ -2,6 +2,8 @@ import logging
 from decimal import Decimal
 from django.conf import settings as django_settings
 from django.core.exceptions import ValidationError
+from django.db import transaction
+from django.utils import timezone
 from rest_framework.decorators import api_view, permission_classes
 from rest_framework.permissions import AllowAny, IsAuthenticated
 
@@ -16,7 +18,7 @@ from api.serializers.order_serializers import (
     AddOrderItemSerializer, PartialDeliverSerializer, CreateExchangeSerializer,
     build_order_activity, _mask_name, _mask_phone,
 )
-from api.services.order_service import OrderService, order_pk_filter
+from api.services.order_service import OrderService, can_use_qr_link, order_pk_filter
 from api.services import mail_service
 from api.services.address_location_service import detect_district_thana
 from api.utils.response import ApiResponse, api_error
@@ -394,9 +396,25 @@ def send_payment_link(request, pk):
         return ApiResponse(message='Order already paid', errors='Order already paid', status_code=422)
     if order.status in ('CANCELLED', 'RETURNED'):
         return ApiResponse(message='Order is cancelled/returned', errors='Order is cancelled/returned', status_code=422)
+    enabled = set(PaymentMethod.objects.filter(code__in=('MANUAL_QR', 'SSLCOMMERZ'), is_enabled=True).values_list('code', flat=True))
+    # Which link to make. The admin picks when both are possible; otherwise an
+    # order placed with Bangla QR re-pays there, and any other order (COD...)
+    # uses the online gateway, or Bangla QR while the gateway is off.
+    gateway = request.data.get('gateway')
+    if order.payment_method == 'MANUAL_QR' or gateway not in ('MANUAL_QR', 'SSLCOMMERZ'):
+        use_qr = order.payment_method == 'MANUAL_QR' or ('SSLCOMMERZ' not in enabled and can_use_qr_link(order))
+    else:
+        use_qr = gateway == 'MANUAL_QR'
+    if use_qr and order.payment_method != 'MANUAL_QR' and not can_use_qr_link(order):
+        return ApiResponse(
+            message='Bangla QR link unavailable',
+            errors={'message_bn': 'কুরিয়ারে দেওয়ার আগে অপরিশোধিত অর্ডারেই শুধু Bangla QR লিংক পাঠানো যায়',
+                    'message_en': 'A Bangla QR link is only for unpaid orders not yet given to a courier'},
+            status_code=422,
+        )
     try:
-        if order.payment_method == 'MANUAL_QR':
-            if not PaymentMethod.objects.filter(code='MANUAL_QR', is_enabled=True).exists():
+        if use_qr:
+            if 'MANUAL_QR' not in enabled:
                 return ApiResponse(message='Bangla QR payment is disabled', errors='Bangla QR payment is disabled', status_code=422)
             # No gateway session to generate — the link is just the public
             # re-pay page, keyed by the order's own id, where the customer
@@ -404,8 +422,10 @@ def send_payment_link(request, pk):
             # legacy_uuid (not the bigint pk) so the link can't be enumerated.
             locale = order.customer.preferred_language if (order.customer and order.customer.preferred_language) else 'bn'
             gateway_url = f'{django_settings.FRONTEND_URL}/{locale}/pay-qr/{order.legacy_uuid}'
+            if order.payment_method != 'MANUAL_QR':
+                SalesOrder.objects.filter(pk=order.pk).update(qr_link_sent_at=timezone.now())
         else:
-            if not PaymentMethod.objects.filter(code='SSLCOMMERZ', is_enabled=True).exists():
+            if 'SSLCOMMERZ' not in enabled:
                 return ApiResponse(message='Online payment is disabled', errors='Online payment is disabled', status_code=422)
             gateway_url = SSLCommerzService().initiate_payment(order, django_settings.BACKEND_URL)
         # notify=false: admin just wants the link itself (e.g. to paste into
@@ -421,6 +441,12 @@ def send_payment_link(request, pk):
     except Exception as e:
         logger.error(f'Send payment link error: {e}', exc_info=True)
         return api_error(e)
+
+
+def _accepts_qr_receipt(order) -> bool:
+    if order.payment_method == 'MANUAL_QR':
+        return order.payment_status == 'UNPAID' and order.status not in ('CANCELLED', 'RETURNED')
+    return bool(order.qr_link_sent_at) and can_use_qr_link(order)
 
 
 @api_view(['GET'])
@@ -447,6 +473,10 @@ def get_order_payment_info(_request, pk):
         'payment_method': order.payment_method,
         'payment_status': order.payment_status,
         'proof_status': proof.status if proof else None,
+        # Can a receipt be sent now? False for a COD order nobody sent a QR
+        # link for, or one already handed over for delivery.
+        'qr_payable': _accepts_qr_receipt(order),
+        'qr_link_sent': order.payment_method == 'MANUAL_QR' or bool(order.qr_link_sent_at),
         # False once admin disables Bangla QR in Settings — the page should
         # tell the customer manual payment isn't being accepted rather than
         # show a form that resubmit_manual_payment would reject anyway.
@@ -472,18 +502,21 @@ def get_order_payment_info(_request, pk):
 @api_view(['POST'])
 @permission_classes([AllowAny])
 def resubmit_manual_payment(request, pk):
-    """Lets a customer re-upload a receipt for a MANUAL_QR order whose
-    payment was rejected (back to UNPAID) — reached via the link
-    send_payment_link generates for this payment method. Re-queues the
-    order for review exactly like the original checkout submission."""
+    """Lets a customer upload a receipt from the pay-qr page: again for a
+    MANUAL_QR order whose payment was rejected, or for the first time on an
+    unpaid COD/online order staff sent a Bangla QR link for. The latter becomes
+    MANUAL_QR only now, so an ignored link changes nothing. Queued for review
+    exactly like the original checkout submission."""
     try:
         order = SalesOrder.objects.select_related('manual_payment_proof').get(**order_pk_filter(pk))
     except (SalesOrder.DoesNotExist, ValueError, ValidationError):
         return ApiResponse(message='Order not found', errors='Not found', status_code=404)
-    if order.payment_method != 'MANUAL_QR':
-        return ApiResponse(message='Not a manual QR order', errors='Not a manual QR order', status_code=422)
-    if order.payment_status != 'UNPAID':
-        return ApiResponse(message='Order is not awaiting payment', errors='Order is not awaiting payment', status_code=422)
+    if not _accepts_qr_receipt(order):
+        return ApiResponse(
+            message='Order is not awaiting payment',
+            errors={'message_bn': 'এই অর্ডারে এখন Bangla QR পেমেন্ট নেওয়া যাচ্ছে না', 'message_en': 'This order is not awaiting a Bangla QR payment'},
+            status_code=422,
+        )
     qr_method = PaymentMethod.objects.filter(code='MANUAL_QR').first()
     if not (qr_method and qr_method.is_enabled):
         return ApiResponse(
@@ -499,24 +532,31 @@ def resubmit_manual_payment(request, pk):
             status_code=422,
         )
     try:
-        ManualPaymentProof.objects.update_or_create(
-            order=order,
-            defaults={
+        with transaction.atomic():
+            # Locked and checked again: staff may be handing it to a courier right now.
+            order = SalesOrder.objects.select_for_update().get(pk=order.pk)
+            if not _accepts_qr_receipt(order):
+                return ApiResponse(message='Order is not awaiting payment', errors='Order is not awaiting payment', status_code=422)
+            defaults = {
                 'receipt_image': receipt,
                 'sender_number': (request.data.get('sender_number') or '').strip(),
                 'status': 'PENDING',
                 'admin_note': '',
                 'reviewed_by': None,
                 'reviewed_at': None,
-            },
-        )
-        order.payment_status = 'PENDING_VERIFICATION'
-        order.save(update_fields=['payment_status'])
+            }
+            if order.payment_method != 'MANUAL_QR':
+                defaults['previous_payment_method'] = order.payment_method
+            ManualPaymentProof.objects.update_or_create(order=order, defaults=defaults)
+            order.payment_method = 'MANUAL_QR'
+            order.payment_status = 'PENDING_VERIFICATION'
+            order.save(update_fields=['payment_method', 'payment_status'])
         notify_admins_manual_payment(order)
         mail_service.send_manual_payment_pending(order)
         notify_customer_manual_payment_pending(order)
         mail_service.send_manual_payment_pending_customer(order)
-        return ApiResponse(message='Receipt submitted', data=SalesOrderSerializer(order).data)
+        # Public endpoint: say it worked, without the customer's full details.
+        return ApiResponse(message='Receipt submitted', data={'order_number': order.order_number, 'payment_status': order.payment_status})
     except Exception as e:
         logger.error(f'Resubmit manual payment error: {e}', exc_info=True)
         return api_error(e)

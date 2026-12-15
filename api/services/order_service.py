@@ -40,6 +40,28 @@ def order_pk_filter(pk):
     return {'legacy_uuid': pk}
 
 
+# A Bangla QR pay link is offered until the parcel is handed over: after that
+# the courier already has the cash amount to collect.
+QR_LINK_STATUSES = ('PENDING', 'CONFIRMED', 'PACKED')
+
+
+def can_use_qr_link(order: SalesOrder) -> bool:
+    """Unpaid and not yet given to a courier (ignores whether Bangla QR is on)."""
+    return (order.payment_status == 'UNPAID' and order.status in QR_LINK_STATUSES
+            and not hasattr(order, 'courier_consignment'))
+
+
+def ensure_receipt_reviewed(order: SalesOrder) -> None:
+    """A COD order whose customer sent a QR receipt would go out with ৳0 to
+    collect, so the receipt has to be checked first."""
+    proof = getattr(order, 'manual_payment_proof', None)
+    if order.payment_status == 'PENDING_VERIFICATION' and proof and proof.previous_payment_method:
+        raise ValidationError({
+            'message_bn': 'আগে গ্রাহকের পেমেন্ট রিসিট যাচাই করুন, তারপর ডেলিভারিতে দিন',
+            'message_en': "Review the customer's payment receipt before handing the order over",
+        })
+
+
 def _staff_display(user: User) -> str:
     """Who-did-it display name for a staff action notification — prefers the
     profile's real name over the login email, same fallback order used
@@ -306,6 +328,7 @@ class OrderService:
 
     @transaction.atomic
     def assign_delivery(self, order: SalesOrder, delivery_person_id: str | None, user: User, weight: Decimal = None, note: str = '') -> SalesOrder:
+        ensure_receipt_reviewed(order)
         delivery_person = None
         if delivery_person_id:
             delivery_person = User.objects.get(id=delivery_person_id, role__code='DELIVERY')
@@ -471,7 +494,9 @@ class OrderService:
         # eligibility, etc.) keeps working unchanged, and the customer can
         # still be reached via send_payment_link below.
         order.payment_status = 'UNPAID'
-        order.save(update_fields=['payment_status'])
+        if proof.previous_payment_method:
+            order.payment_method = proof.previous_payment_method
+        order.save(update_fields=['payment_status', 'payment_method'])
         logger.info(f'Manual QR payment rejected for order {order.order_number} by {user.email}')
         return order
 
