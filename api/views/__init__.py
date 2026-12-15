@@ -71,7 +71,7 @@ from .device_token_views import register_device_token, unregister_device_token
 from .promo_push_views import list_promo_pushes, send_promo_push_view
 from .social_post_views import (
     social_connection_info, list_social_posts, create_social_post,
-    cancel_social_post, delete_social_post_facebook, delete_social_post_platform,
+    cancel_social_post, post_social_video, social_photo_file, delete_social_post_facebook, delete_social_post_platform,
     ads_account_info, ads_account_daily, list_social_ads, ads_search, ads_estimate, boost_social_post, social_ad_campaign_action,
 )
 from .social_plan_views import (

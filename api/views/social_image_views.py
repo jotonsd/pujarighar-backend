@@ -10,6 +10,7 @@ from rest_framework.permissions import IsAuthenticated
 from api.models import ProductImage, SiteSetting, SocialImage
 from api.permissions import has_permission
 from api.services import social_image_service as sis
+from api.services.social_poster_service import TEXT_SIZES
 from api.utils.pagination import paginate_queryset
 from api.utils.response import ApiResponse
 from api.views.social_post_views import _abs, _error
@@ -25,7 +26,9 @@ def _serialize(r: SocialImage) -> dict:
         'prompt':           r.prompt,
         'style':            r.style,
         'ratio':            r.ratio,
-        'overlay':          sis.clean_overlay(r.overlay),
+        # A poster already has its words in it: nothing to draw over it.
+        'overlay':          sis.clean_overlay({} if r.style == sis.POSTER else r.overlay),
+        'text_size':        r.overlay.get('text_size') or 'M',  # posters only
         'banner':           sis.clean_banner(r.overlay) if r.style == sis.BANNER else None,
         'product':          {'id': r.product.id, 'name_bn': r.product.name_bn, 'name_en': r.product.name_en} if r.product else None,
         'product_image_id': r.product_image_id,
@@ -65,6 +68,8 @@ def generate_social_image(request):
     if not SiteSetting.get().agnes_api_key:
         return _error('Not set up', 'সেটিংস → এআই সহায়তা থেকে Agnes API কী দিন')
     style, ratio = d.get('style'), d.get('ratio') or '1:1'
+    if style in (sis.BANNER, 'OFFER'):  # the older kinds of offer picture
+        style = sis.POSTER
     prompt = str(d.get('prompt') or '').strip()[:1000]
     if style not in sis.STYLES or ratio not in sis.RATIOS:
         return _error('Invalid choice', 'ধরন বা সাইজ ঠিক নেই')
@@ -80,10 +85,11 @@ def generate_social_image(request):
         return _error('Write a prompt', 'কী ছবি চান লিখুন, অথবা একটি পণ্য ও ধরন বেছে নিন')
     if SocialImage.objects.filter(created_at__date=timezone.localdate()).count() >= sis.MAX_PER_DAY:
         return _error('Daily limit', f'আজকের সীমা ({sis.MAX_PER_DAY}টি ছবি) শেষ — কাল আবার চেষ্টা করুন', 429)
-    # A banner's words are picked out of the prompt while it is being made.
-    overlay = sis.clean_overlay({} if style == sis.BANNER else d.get('overlay'))
+    # A poster's words are part of the picture.
+    overlay = sis.clean_overlay({} if style == sis.POSTER else d.get('overlay'))
+    size = d.get('text_size') if d.get('text_size') in list(TEXT_SIZES) else 'M'
     row = SocialImage.objects.create(
-        prompt=prompt, style=style, ratio=ratio, overlay=overlay,
+        prompt=prompt, style=style, ratio=ratio, overlay={'text_size': size} if style == sis.POSTER else overlay,
         text_space=overlay['position'] == 'top' and bool(overlay['headline'] or overlay['sub']),
         product=photo.product if photo else None, product_image=photo,
         extra_images=[x.id for x in photos[1:]], created_by=request.user,
@@ -119,6 +125,8 @@ def social_image_detail(request, pk):
     if not row:
         return _error('Not found', 'ছবিটি পাওয়া যায়নি', 404)
     if request.method == 'PATCH':  # only what is drawn over the picture
+        if row.style == sis.POSTER:
+            return _error('Nothing to edit', 'পোস্টারের লেখা ছবিরই অংশ — বদলাতে নতুন করে বানান')
         clean = sis.clean_banner if row.style == sis.BANNER else sis.clean_overlay
         row.overlay = clean(request.data.get('overlay'))
         row.save(update_fields=['overlay', 'updated_at'])

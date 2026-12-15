@@ -18,6 +18,11 @@ Instagram (only accepts a public JPEG URL — it downloads the photo itself)
   feed : 1 photo → a single image; 2-10 → a carousel.
   story: one story per photo (media_type=STORIES).
 
+Photos with music: neither API takes a song with a photo, so the browser turns
+them into one MP4, which goes out instead (Facebook: /{page}/videos or
+/{page}/video_stories, Instagram: a Reel or a story). It is kept under
+media/social_posts/ only until it is out, like uploaded photos.
+
 Scheduling: Meta can't schedule Stories or anything on Instagram, so all
 scheduling is done here — run_due_posts() is called every minute by the
 api.health heartbeat thread and claims due rows atomically, so several
@@ -47,6 +52,7 @@ logger = logging.getLogger(__name__)
 _API_VERSION = 'v24.0'
 _BASE = f'https://graph.facebook.com/{_API_VERSION}'
 _TIMEOUT = 60
+_VIDEO_TIMEOUT = (10, 180)
 _MAX_PHOTO_DIMENSION = 2048
 # Instagram feed photos must sit between 4:5 (portrait) and 1.91:1
 # (landscape); anything outside is padded with white rather than rejected.
@@ -168,6 +174,11 @@ def _read_images(post: SocialPost) -> list[bytes]:
     return photos
 
 
+def video_of(post: SocialPost) -> str:
+    """Path of the video that goes out instead of the photos, if there is one."""
+    return next((i['path'] for i in post.images if i.get('video') and i.get('path')), '')
+
+
 def _public_url(path: str) -> str:
     url = default_storage.url(path)
     return url if url.startswith('http') else f'{settings.BACKEND_URL}{url}'
@@ -226,6 +237,30 @@ def _publish_facebook(post: SocialPost, photos: list[bytes]) -> dict:
     return {'status': 'ok', 'ids': [result['id']], 'url': _fb_permalink(result['id'], token)}
 
 
+def post_facebook_video(video, message: str) -> dict:
+    """Hands an uploaded MP4 straight to the Page; nothing is kept here."""
+    page_id, token = _credentials()
+    result = _check(requests.post(
+        f'https://graph-video.facebook.com/{_API_VERSION}/{page_id}/videos',
+        data={'description': message, 'access_token': token},
+        files={'source': ('video.mp4', video, 'video/mp4')}, timeout=_VIDEO_TIMEOUT,
+    ))
+    return {'status': 'ok', 'ids': [result['id']], 'url': f'https://www.facebook.com/{page_id}/videos/{result["id"]}'}
+
+
+def _publish_facebook_video(post: SocialPost, path: str) -> dict:
+    with default_storage.open(path, 'rb') as video:
+        if post.post_type != SocialPost.TYPE_STORY:
+            return post_facebook_video(video, '\n\n'.join(x for x in (post.message.strip(), post.link) if x))
+        page_id, token = _credentials()
+        start = _post(f'{page_id}/video_stories', token, {'upload_phase': 'start'})
+        _check(requests.post(start['upload_url'], data=video, timeout=_VIDEO_TIMEOUT, headers={
+            'Authorization': f'OAuth {token}', 'offset': '0', 'file_size': str(default_storage.size(path)),
+        }))
+        done = _post(f'{page_id}/video_stories', token, {'upload_phase': 'finish', 'video_id': start['video_id']})
+        return {'status': 'ok', 'ids': [str(done.get('post_id') or start['video_id'])], 'url': f'https://www.facebook.com/{page_id}'}
+
+
 def delete_facebook_post(post_id: str) -> None:
     _, token = _credentials()
     _check(requests.delete(f'{_BASE}/{post_id}', params={'access_token': token}, timeout=_TIMEOUT))
@@ -241,21 +276,21 @@ def delete_instagram_media(media_id: str) -> None:
 
 # ── Instagram ───────────────────────────────────────────────────────────────────
 
-def _ig_wait_ready(container_id: str, token: str) -> None:
+def _ig_wait_ready(container_id: str, token: str, tries: int = 20) -> None:
     """Instagram fetches and processes the photo asynchronously — publishing
     before the container is FINISHED fails, so poll briefly."""
-    for _ in range(20):
+    for _ in range(tries):
         status = _get(container_id, token, fields='status_code').get('status_code')
         if status in (None, 'FINISHED', 'PUBLISHED'):
             return
         if status in ('ERROR', 'EXPIRED'):
-            raise MetaError(f'Instagram could not process the photo (status {status}).')
+            raise MetaError(f'Instagram could not process the photo or video (status {status}).')
         time.sleep(2)
-    raise MetaError('Instagram took too long to process the photo.')
+    raise MetaError('Instagram took too long to process the photo or video.')
 
 
-def _ig_publish(ig_id: str, token: str, container_id: str) -> str:
-    _ig_wait_ready(container_id, token)
+def _ig_publish(ig_id: str, token: str, container_id: str, tries: int = 20) -> str:
+    _ig_wait_ready(container_id, token, tries)
     return _post(f'{ig_id}/media_publish', token, {'creation_id': container_id})['id']
 
 
@@ -309,9 +344,28 @@ def _publish_instagram(post: SocialPost, photos: list[bytes]) -> dict:
                 pass
 
 
+def _publish_instagram_video(post: SocialPost, path: str) -> dict:
+    page_id, token = _credentials()
+    ig_id = _instagram_account_id(page_id, token)
+    is_story = post.post_type == SocialPost.TYPE_STORY
+    # Instagram downloads it from here; every feed video is a Reel there.
+    kind = {'media_type': 'STORIES'} if is_story else {'media_type': 'REELS', 'share_to_feed': 'true', 'caption': post.message.strip()}
+    container = _post(f'{ig_id}/media', token, {'video_url': _public_url(path), **kind})['id']
+    media_id = _ig_publish(ig_id, token, container, tries=150)  # up to 5 minutes
+    try:
+        if is_story:
+            url = f"https://www.instagram.com/{_get(ig_id, token, fields='username')['username']}/"
+        else:
+            url = _get(media_id, token, fields='permalink').get('permalink') or ''
+    except Exception:  # it is out; only the link is missing
+        url = ''
+    return {'status': 'ok', 'ids': [media_id], 'url': url}
+
+
 # ── Publishing / scheduling ─────────────────────────────────────────────────────
 
 _PUBLISHERS = {FB: _publish_facebook, IG: _publish_instagram}
+_VIDEO_PUBLISHERS = {FB: _publish_facebook_video, IG: _publish_instagram_video}
 
 
 def _delete_uploads(post: SocialPost) -> None:
@@ -333,8 +387,9 @@ def publish(post: SocialPost) -> None:
     """Publishes a post already claimed as PUBLISHING to each platform,
     independently — one failing doesn't stop the other."""
     results = dict(post.results or {})
+    video = video_of(post)
     try:
-        photos = _read_images(post)
+        photos = [] if video else _read_images(post)
     except Exception as e:
         logger.error(f'Social post {post.id}: reading photos failed: {e}', exc_info=True)
         photos = None
@@ -344,7 +399,7 @@ def publish(post: SocialPost) -> None:
     if photos is not None:
         for platform in post.platforms:
             try:
-                results[platform] = _PUBLISHERS[platform](post, photos)
+                results[platform] = _VIDEO_PUBLISHERS[platform](post, video) if video else _PUBLISHERS[platform](post, photos)
             except MetaError as e:
                 results[platform] = {'status': 'failed', 'error': str(e)}
             except Exception as e:

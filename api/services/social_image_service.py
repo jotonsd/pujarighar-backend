@@ -8,14 +8,12 @@ background and framing. So a picture takes three calls:
   3. the image model builds the planned scene around the cut-out.
 If 1 or 2 fails, step 3 still runs with a plainer prompt or the original photo.
 
-The prompt always forbids text, since image models misspell Bengali; the
-headline, price and badge are drawn over the picture in the browser.
+The prompt of these pictures forbids text, since image models misspell Bengali.
+A poster (style POSTER) is the one kind with words in it: see
+social_poster_service. Pictures from before that may have words the browser
+draws over them (style BANNER, or any overlay text).
 
-An offer banner (style BANNER) is different: the model picks the words out of
-the admin's prompt, the image model makes only the background, and the browser
-draws the words in big 3D letters.
-
-This takes 15-60 seconds, so it runs in a background thread and the page
+This takes 15-90 seconds, so it runs in a background thread and the page
 polls the row's status. Nothing is posted from here: the admin sends a
 finished picture to the normal post form.
 """
@@ -58,7 +56,8 @@ MAX_PHOTOS = 4  # product photos combined in one picture
 RATIOS = ('1:1', '9:16', '16:9')
 
 CUSTOM = 'CUSTOM'
-BANNER = 'BANNER'
+BANNER = 'BANNER'  # made before POSTER; its words are still drawn in the browser
+POSTER = 'POSTER'  # finished by the AI, words included (social_poster_service)
 STYLES = {
     'PUJA_ALTAR': 'on a beautifully decorated Bengali Hindu home puja altar, marigold garlands, lit oil lamps, soft incense smoke, warm golden light',
     'FESTIVAL':   'in a festive Bengali puja celebration setting, deep red and gold colours, marigold flowers and petals, glowing diyas, warm bokeh lights',
@@ -70,7 +69,7 @@ STYLES = {
     'DRESS_DEITY':   'worn by a beautiful, dignified Hindu deity idol on a decorated altar, the outfit fitted properly on the idol and clearly visible, respectful devotional mood, flowers and warm light',
     'DRESS_PERSON':  'worn by an adult Bengali fashion model, full outfit clearly visible, modest traditional styling, natural pose, festive puja setting softly blurred behind',
     'DRESS_DISPLAY': 'shown neatly on display without any person: draped or arranged so that the fabric, border and embroidery are clearly visible, elegant boutique setting, soft light',
-    BANNER:       'bold festive sale banner',
+    POSTER:       '',
     CUSTOM:       '',
 }
 
@@ -124,7 +123,12 @@ def clean_overlay(raw) -> dict:
 
 _BANNER_WORDS = {'kicker': 30, 'line1': 26, 'line2': 26, 'left': 14, 'big': 10, 'right': 14, 'ribbon': 36}
 _VOWEL_SIGNS = {'a': 'া', 'e': 'ে', 'i': 'ি', 'o': 'ো', 'u': 'ু'}
-_BANGLA_DIGITS = str.maketrans('০১২৩৪৫৬৭৮৯', '0123456789')
+BANGLA_DIGITS = str.maketrans('০১২৩৪৫৬৭৮৯', '0123456789')
+
+
+def fix_vowels(text: str) -> str:
+    """The model sometimes ends a Bengali word in an English vowel ("মাসজুড়e")."""
+    return re.sub(r'(?<=[\u0980-\u09FF])[aeiou](?![A-Za-z])', lambda m: _VOWEL_SIGNS[m[0]], text.strip())
 
 
 def clean_banner(raw) -> dict:
@@ -146,7 +150,7 @@ def photos_of(row: SocialImage) -> list[ProductImage]:
     return [row.product_image, *(extra[i] for i in row.extra_images if i in extra)]
 
 
-def _banner_facts(photos: list[ProductImage]) -> str:
+def product_facts(photos: list[ProductImage]) -> str:
     products = {x.product_id: x.product for x in photos}
     if len(products) > 1:  # each has its own price, so only the admin's words may name one
         return 'পণ্যগুলো: ' + ', '.join(p.name_bn for p in products.values())
@@ -159,98 +163,26 @@ def _banner_facts(photos: list[ProductImage]) -> str:
     return ''
 
 
-def _banner_design(key: str, row: SocialImage, facts: str, photo: str | None) -> tuple[dict, str]:
-    """(the words and colour, an English description of the scene behind them)"""
-    source = f'{row.prompt}\n{facts}'
-    question = '\n'.join(x for x in (
-        'তুমি একটি বাংলাদেশি অনলাইন পূজার দোকানের ব্যানার ডিজাইনার। নিচের নির্দেশনা থেকে একটি সেল ব্যানারের লেখাগুলো সাজাও।',
-        f'নির্দেশনা: {row.prompt}' if row.prompt else '',
-        facts,
-        'ছবিটি শুধু background লাইনের জন্য: পণ্যটি কী তা দেখো। ছবির ভেতরের কোনো লেখা ব্যবহার করবে না।' if photo else '',
-        'নিয়ম: তারিখ, ছাড়, দাম, কোড বা শর্ত শুধু ওপরে থাকলে লিখবে, কিছু বানাবে না। সঠিক বাংলা বানান। যে লাইনের তথ্য নেই সেখানে key-এর পরে কিছু লিখবে না। একই কথা দুই লাইনে লিখবে না। বন্ধনীর ভেতরের লেখা শুধু উদাহরণ।',
-        'ঠিক এই ৯টি লাইন দাও, প্রতিটি "key: লেখা" আকারে, আর কিছু নয়:',
-        'kicker: ওপরের ছোট লেখা, যেমন সময় বা উপলক্ষ (ডিসেম্বর মাসজুড়ে)',
-        'line1: শিরোনামের প্রথম লাইন, ১-৩ শব্দ (বছরের শেষ)',
-        'line2: শিরোনামের দ্বিতীয় ও মূল লাইন, ১-৩ শব্দ (ধামাকা অফার)',
-        'left: বড় সংখ্যার বাঁয়ের শব্দ (ফ্ল্যাট / মাত্র)',
-        'big: শুধু সবচেয়ে বড় সংখ্যাটি (25% / ৳99)',
-        'right: সংখ্যার ডানের শব্দ (ছাড়!)',
-        'ribbon: নিচের ফিতার লেখা, শুরু/শেষ তারিখ বা শর্ত (১ ডিসেম্বর থেকে শুরু)',
-        'color: ব্যানারের মূল গাঢ় রং #rrggbb; নির্দেশনায় রং বা উৎসব থাকলে সেই অনুযায়ী, নইলে #C8001B',
-        'background: one line, 50-70 English words, a real photograph taken in a real place, not a design. '
-        + ('Say what the product in the photo is and how such an item would really be displayed (standing, lying, hanging on a small stand), and the real surface it rests on; ' if photo else 'Say what real surface is at the bottom and which real objects lie on it; ')
-        + 'two or three real props that suit the instruction, grouped unevenly at the sides; a plain wall or cloth of the main colour behind; where the light comes from. No text',
-    ) if x)
-    for attempt in range(2):
-        try:
-            answer = _ask(key, question, photo)
-            raw = {k: v.strip(' *"“”').strip() for k, v in re.findall(r'^\W*(\w+)\W*?:[ \t]*(.*)$', answer, re.M)}
-            words = clean_banner({k: v for k, v in raw.items() if k in _BANNER_WORDS or k == 'color'})
-            for k in _BANNER_WORDS:  # the model sometimes ends a Bengali word in an English vowel ("মাসজুড়e")
-                words[k] = re.sub(r'(?<=[\u0980-\u09FF])[aeiou](?![A-Za-z])', lambda m: _VOWEL_SIGNS[m[0]], words[k])
-            # Never let a made-up discount, price or date through.
-            known = set(re.findall(r'\d+', source.translate(_BANGLA_DIGITS)))
-            for k in _BANNER_WORDS:
-                if set(re.findall(r'\d+', words[k].translate(_BANGLA_DIGITS))) - known:
-                    words[k] = ''
-            # "Flat 25%" and "up to 25%" are different offers: only say the one that was asked for.
-            if 'সর্বোচ্চ' in source and '%' in words['big']:
-                words['left'] = 'সর্বোচ্চ'
-            elif re.search('ফ্ল্যাট|ফ্লাট|সর্বোচ্চ', words['left']) and not re.search('ফ্ল্যাট|ফ্লাট|flat', source, re.I):
-                words['left'] = ''
-            if not words['big']:
-                words['left'] = words['right'] = ''
-            if words['line1'] or words['line2']:
-                return words, str(raw.get('background') or '')[:600]
-        except ImageError:
-            raise
-        except Exception as e:
-            logger.warning(f'AI banner words failed (try {attempt + 1}): {e}')
-    raise ImageError('AI ব্যানারের লেখা সাজাতে পারেনি — নির্দেশনা একটু স্পষ্ট করে আবার চেষ্টা করুন')
-
-
-def _make_banner(row: SocialImage, key: str) -> bytes:
-    """Sets row.overlay to the words; returns the photograph they go on."""
-    photos = photos_of(row)
-    facts, inputs = _banner_facts(photos), [_input_photo(x) for x in photos]
-    many = len(inputs) > 1
-    with ThreadPoolExecutor(5) as pool:  # no database use inside
-        cuts = [pool.submit(_cut_out, key, x) for x in inputs]
-        words, scene = _banner_design(key, row, facts, _sheet(inputs))
-        cut = _place([c.result() for c in cuts], row.ratio, 0.33) if cuts else None
-    row.overlay = words
-    prompt = (
-        f'A real advertising photograph, shot with a full-frame camera and an 85mm lens. {scene} '
-        f'The upper two thirds of the frame is only a plain, softly lit, out-of-focus wall in deep {words["color"]}, with gentle natural light falloff and nothing on it. '
-        + ((f'The {len(inputs)} items from the given photo are the heroes, all of them present, none added or left out,' if many else 'The item from the given photo is the hero,')
-           + ' sharp and in focus, at the same place and the same size in the frame as in the given photo, all below the middle, really resting on the surface, with true contact shadows and reflections, '
-             'lit by the same warm light as everything around, with small props beside. Keep the design, colours, material and pieces exactly; the angle may change to sit naturally. '
-           if cut else 'The real objects are only in the bottom third of the frame, resting on the surface with true contact shadows. ')
-        + 'Slightly uneven, hand-arranged styling, shallow depth of field, real textures, fine film grain. '
-          'Not an illustration, not 3D, not a template: no confetti, no light rays, no glow or halo, no floating objects, no mirrored corners, no border or frame. ' + _NO_TEXT)
-    return _draw(key, prompt, '2K', row.ratio, cut)
-
-
-def _open(uri: str) -> Image.Image:
+def open_uri(uri: str) -> Image.Image:
     return Image.open(BytesIO(base64.b64decode(uri.split(',', 1)[1]))).convert('RGB')
 
 
-def _jpeg_uri(img: Image.Image) -> str:
+def jpeg_uri(img: Image.Image) -> str:
     buf = BytesIO()
     img.save(buf, 'JPEG', quality=92)
-    return _data_uri(buf.getvalue())
+    return data_uri(buf.getvalue())
 
 
-def _sheet(inputs: list[str]) -> str | None:
+def sheet(inputs: list[str]) -> str | None:
     """The photos side by side as one picture, for the model that looks at them."""
     if len(inputs) < 2:
         return inputs[0] if inputs else None
     sheet = Image.new('RGB', (640 * len(inputs), 640), 'white')
     for n, uri in enumerate(inputs):
-        img = _open(uri)
+        img = open_uri(uri)
         img.thumbnail((620, 620))
         sheet.paste(img, (640 * n + (640 - img.width) // 2, (640 - img.height) // 2))
-    return _jpeg_uri(sheet)
+    return jpeg_uri(sheet)
 
 
 def _place(cuts: list[str], ratio: str, height: float) -> str:
@@ -268,44 +200,48 @@ def _place(cuts: list[str], ratio: str, height: float) -> str:
     for row in reversed(rows):
         slot = w * (0.62 if len(row) == 1 else 0.92) / len(row)
         for n, uri in enumerate(row):
-            img = _open(uri)
+            img = open_uri(uri)
             box = ImageChops.difference(img, Image.new('RGB', img.size, 'white')).convert('L').point(lambda v: 255 if v > 24 else 0).getbbox()
             img = img.crop(box) if box else img
             scale = min(slot * (1 if len(row) == 1 else 0.9) / img.width, row_h * 0.96 / img.height)
             img = img.resize((max(1, round(img.width * scale)), max(1, round(img.height * scale))), Image.LANCZOS)
             frame.paste(img, (round(w / 2 + (n - (len(row) - 1) / 2) * slot - img.width / 2), round(bottom) - img.height))
         bottom -= row_h
-    return _jpeg_uri(frame)
+    return jpeg_uri(frame)
 
 
-def _input_photo(photo: ProductImage) -> str:
+def input_photo(photo: ProductImage) -> str:
     with photo.image.open('rb') as f:
         img = Image.open(BytesIO(to_jpeg(f.read())))
         img.thumbnail((_MAX_INPUT_SIDE, _MAX_INPUT_SIDE))
         buf = BytesIO()
         img.save(buf, 'JPEG', quality=90)
-    return _data_uri(buf.getvalue())
+    return data_uri(buf.getvalue())
 
 
-def _data_uri(jpeg: bytes) -> str:
+def data_uri(jpeg: bytes) -> str:
     return 'data:image/jpeg;base64,' + base64.b64encode(jpeg).decode()
 
 
-def _ask(key: str, question: str, photo: str | None = None) -> str:
+def ask(key: str, question: str, photo: str | None = None) -> str:
     content = [{'type': 'text', 'text': question}]
     if photo:
         content.append({'type': 'image_url', 'image_url': {'url': photo}})
-    resp = requests.post(
-        f'{_API}/chat/completions', headers={'Authorization': f'Bearer {key}'}, timeout=_TEXT_TIMEOUT,
-        json={'model': _TEXT_MODEL, 'messages': [{'role': 'user', 'content': content}]},
-    )
+    for attempt in range(_TRIES):
+        resp = requests.post(
+            f'{_API}/chat/completions', headers={'Authorization': f'Bearer {key}'}, timeout=_TEXT_TIMEOUT,
+            json={'model': _TEXT_MODEL, 'messages': [{'role': 'user', 'content': content}]},
+        )
+        if resp.status_code != 429 or attempt == _TRIES - 1:
+            break
+        time.sleep(_RETRY_WAIT * (attempt + 1))  # the free plan allows only so many a minute
     if resp.status_code in (401, 403):
         raise ImageError(_BAD_KEY)
     resp.raise_for_status()
     return (resp.json()['choices'][0]['message'].get('content') or '').strip()
 
 
-def _draw(key: str, prompt: str, size: str, ratio: str, photo: str | None = None, tries: int = _TRIES) -> bytes:
+def draw(key: str, prompt: str, size: str, ratio: str, photo: str | None = None, tries: int = _TRIES) -> bytes:
     extra = {'response_format': 'url'}
     if photo:
         extra['image'] = [photo]
@@ -326,10 +262,20 @@ def _draw(key: str, prompt: str, size: str, ratio: str, photo: str | None = None
     raise ImageError('AI সার্ভার এখন ব্যস্ত — একটু পরে আবার চেষ্টা করুন')
 
 
-def _cut_out(key: str, photo: str) -> str:
+def _on_white(photo: str) -> bool:
+    """All four edges are already plain white."""
+    img = open_uri(photo).convert('L')
+    w, h = img.size
+    edges = [(0, 0, w, 4), (0, h - 4, w, h), (0, 0, 4, h), (w - 4, 0, w, h)]
+    return all(img.crop(e).getextrema()[0] >= 240 for e in edges)
+
+
+def cut_out(key: str, photo: str) -> str:
     """The product alone on white, so the old background can't carry over."""
+    if _on_white(photo):
+        return photo  # nothing to remove: saves one picture of the AI's quota
     try:
-        return _data_uri(_draw(
+        return data_uri(draw(
             key, 'Cut out only the main product for sale and place it on a plain pure white background. Remove everything else: '
                  'background, floor, mat, other objects, plants, hands, text and watermark. Keep the product itself exactly the same.',
             '1K', '1:1', photo, tries=2))
@@ -340,22 +286,23 @@ def _cut_out(key: str, photo: str) -> str:
 
 def _plan(key: str, row: SocialImage, photo: str | None, count: int = 1) -> str:
     try:
-        return _ask(key, _plan_question(row, count), photo) or _fallback_plan(row)
+        return ask(key, _plan_question(row, count), photo) or _fallback_plan(row)
     except Exception as e:
         logger.warning(f'AI image planning failed, using the plain prompt: {e}')
         return _fallback_plan(row)
 
 
 def make_picture(row: SocialImage, key: str) -> bytes:
-    if row.style == BANNER:
-        return _make_banner(row, key)
-    inputs = [_input_photo(x) for x in photos_of(row)]
+    if row.style == POSTER:
+        from api.services.social_poster_service import make_poster  # it uses this module
+        return make_poster(row, key)
+    inputs = [input_photo(x) for x in photos_of(row)]
     finish = f'Photorealistic commercial photography, rich detail. {_NO_TEXT}'
     if not inputs:
-        return _draw(key, f'{_plan(key, row, None)}\n\n{finish}', '2K', row.ratio)
+        return draw(key, f'{_plan(key, row, None)}\n\n{finish}', '2K', row.ratio)
     with ThreadPoolExecutor(5) as pool:  # no database use inside these
-        plan = pool.submit(_plan, key, row, _sheet(inputs), len(inputs))
-        cuts = [pool.submit(_cut_out, key, x) for x in inputs]
+        plan = pool.submit(_plan, key, row, sheet(inputs), len(inputs))
+        cuts = [pool.submit(cut_out, key, x) for x in inputs]
         plan, cuts = plan.result(), [c.result() for c in cuts]
     if len(cuts) > 1:
         cut = _place(cuts, row.ratio, 0.5)
@@ -366,10 +313,10 @@ def make_picture(row: SocialImage, key: str) -> bytes:
         keep = ('The garment is the item in the given cut-out photo: use exactly that garment, with the same colour, fabric, border, print and embroidery; only how it is worn or displayed changes.'
                 if row.style.startswith('DRESS_') else
                 'The product is the item in the given cut-out photo: keep its design, colours, material and pieces, but show it from the new camera angle, at the new size, lit by the new scene.')
-    return _draw(key, f'{plan}\n\n{keep} {finish}', '2K', row.ratio, cut)
+    return draw(key, f'{plan}\n\n{keep} {finish}', '2K', row.ratio, cut)
 
 
-def _ask_gemini(question: str, jpeg: bytes) -> str:
+def ask_gemini(question: str, photo: str | None) -> str:
     """Gemini writes much better Bengali than Agnes; '' when it isn't set up or fails."""
     s = SiteSetting.get()
     if not s.gemini_api_key:
@@ -380,12 +327,12 @@ def _ask_gemini(question: str, jpeg: bytes) -> str:
         client = genai.Client(api_key=s.gemini_api_key, http_options=types.HttpOptions(timeout=30000))
         answer = client.models.generate_content(
             model=s.gemini_model or 'gemini-3.1-flash-lite',
-            contents=[types.Content(role='user', parts=[
-                types.Part(text=question), types.Part.from_bytes(data=jpeg, mime_type='image/jpeg')])],
+            contents=[types.Content(role='user', parts=[types.Part(text=question), *(
+                [types.Part.from_bytes(data=base64.b64decode(photo.split(',', 1)[1]), mime_type='image/jpeg')] if photo else [])])],
         )
         return (answer.text or '').strip()
     except Exception as e:
-        logger.warning(f'Gemini image ideas failed, trying Agnes: {e}')
+        logger.warning(f'Gemini failed for AI media, trying Agnes: {e}')
         return ''
 
 
@@ -394,19 +341,20 @@ def suggest_prompts(photos: list[ProductImage], style: str, key: str) -> list[st
     p = photos[0].product
     desc = re.sub(r'\s+', ' ', re.sub(r'<[^>]+>', ' ', p.description_bn or p.description_en or '')).strip()[:300]
     question = '\n'.join(x for x in (
-        'তুমি একটি বাংলাদেশি পূজার সামগ্রীর দোকানের বিজ্ঞাপনের আর্ট ডিরেক্টর। ছবির পণ্যটি দেখো।',
-        f'দোকানে পণ্যের নাম: {p.name_bn}' + (f' | বিবরণ: {desc}' if desc else '') + '। নাম ছবির সাথে না মিললে ছবিটিকেই ঠিক ধরবে।',
+        'তুমি একটি শীর্ষ বিজ্ঞাপন সংস্থার ক্রিয়েটিভ ডিরেক্টর। ক্লায়েন্ট পূজারিঘর, বাংলাদেশের একটি অনলাইন পূজার সামগ্রীর দোকান। ছবির পণ্যটি ভালো করে দেখো: কে কেনে, কেন কেনে, কী অনুভূতি দেয়।',
+        f'পণ্যের নাম: {p.name_bn}' + (f' | বিবরণ: {desc}' if desc else '') + '। নাম ছবির সাথে না মিললে ছবিটিকেই ঠিক ধরবে।',
         f'ছবির ধরন: {STYLES[style]}' if STYLES.get(style) else '',
-        f'ছবিতে পাশাপাশি {len(photos)}টি জিনিস আছে ({", ".join(dict.fromkeys(x.product.name_bn for x in photos))})। প্রতিটি নির্দেশনায় সবগুলো একসাথে এক ছবিতে থাকবে।' if len(photos) > 1 else '',
-        'এই পণ্যের নতুন বিজ্ঞাপনের ছবির জন্য একে অন্যের থেকে একদম আলাদা ৩টি নির্দেশনা লেখো। প্রতিটি ১–২ বাক্যে, সহজ, প্রচলিত ও শুদ্ধ বাংলায়: '
-        'পণ্যটি কোথায় ও কীভাবে থাকবে, চারপাশে কী কী থাকবে, আলো ও আবহ কেমন। যা ক্যামেরায় দেখা যায় শুধু তা-ই লিখবে। '
-        'দাম, অফার, স্লোগান বা ছবিতে কোনো লেখার কথা বলবে না। দেব-দেবী ও পূজার সামগ্রীর সম্মান বজায় রাখবে।',
-        'ঠিক ৩টি লাইন দাও, প্রতিটি লাইনে একটি করে নির্দেশনা, শুরুতে "1.", "2.", "3."। আর কিছু লিখবে না।',
+        f'ছবিতে পাশাপাশি {len(photos)}টি জিনিস আছে ({", ".join(dict.fromkeys(x.product.name_bn for x in photos))})। প্রতিটি আইডিয়ায় সবগুলো একসাথে থাকবে।' if len(photos) > 1 else '',
+        'এই পণ্যের ব্র্যান্ডিংয়ের জন্য ৩টি একদম আলাদা আইডিয়া দাও: একটি দামি ও পরিপাটি স্টুডিও ধাঁচের, একটি বাস্তব ঘরোয়া বা পূজার মুহূর্তের, একটি চোখ আটকে যাওয়ার মতো সাহসী ও সৃজনশীল। '
+        'প্রতিটি ২ বাক্যে: কী দৃশ্য ও মূল ভাবনা, পটভূমির রং যা পণ্যের রংকে ফুটিয়ে তোলে, আলো ও ক্যামেরা কোন দিক থেকে।'
+        + (' শেষে একটি ছোট শিরোনাম যোগ করো এভাবে: শিরোনাম: "..." (২-৪টি সহজ শব্দ)।' if style == POSTER else ' ছবিতে কোনো লেখার কথা বলবে না।'),
+        'সহজ, শুদ্ধ ও স্বাভাবিক বাংলা। সব আইডিয়ায় প্রদীপ, গাঁদা ফুল আর ধোঁয়া দেবে না। দাম বা ছাড় বানাবে না। দেব-দেবী ও পূজার সামগ্রীর সম্মান রাখবে।',
+        'ঠিক ৩টি লাইন দাও, প্রতিটি লাইনে একটি আইডিয়া, শুরুতে "1.", "2.", "3."। আর কিছু লিখবে না।',
     ) if x)
-    picture = _sheet([_input_photo(x) for x in photos])
+    picture = sheet([input_photo(x) for x in photos])
     for attempt in range(2):
         try:
-            answer = (attempt == 0 and _ask_gemini(question, base64.b64decode(picture.split(',', 1)[1]))) or _ask(key, question, picture)
+            answer = (attempt == 0 and ask_gemini(question, picture)) or ask(key, question, picture)
         except requests.RequestException:
             if attempt:
                 raise

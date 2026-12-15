@@ -1,8 +1,10 @@
 import logging
 from datetime import timedelta
+from uuid import uuid4
 
 from django.conf import settings
 from django.core.files.storage import default_storage
+from django.http import FileResponse
 from django.utils import timezone
 from django.utils.dateparse import parse_datetime
 from rest_framework.decorators import api_view, permission_classes
@@ -21,6 +23,7 @@ MAX_PHOTOS_INSTAGRAM = 10   # Instagram carousel limit
 MAX_HASHTAGS_INSTAGRAM = 30
 MAX_CAPTION_INSTAGRAM = 2200
 MAX_UPLOAD_BYTES = 10 * 1024 * 1024
+MAX_VIDEO_BYTES = 60 * 1024 * 1024
 MIN_SCHEDULE_AHEAD = timedelta(minutes=2)
 MAX_SCHEDULE_AHEAD = timedelta(days=60)
 
@@ -37,7 +40,7 @@ def _serialize(p: SocialPost) -> dict:
         'product_ids':  p.product_ids,
         'post_type':    p.post_type,
         'platforms':    p.platforms,
-        'images':       [{'source': i.get('source'), 'url': i.get('url') or None} for i in p.images],
+        'images':       [{'source': i.get('source'), 'url': i.get('url') or None, 'video': bool(i.get('video'))} for i in p.images],
         'scheduled_at': p.scheduled_at.isoformat(),
         'is_scheduled': p.is_scheduled,
         'status':       p.status,
@@ -46,6 +49,16 @@ def _serialize(p: SocialPost) -> dict:
         'posted_by':    p.posted_by.email if p.posted_by else None,
         'created_at':   p.created_at.isoformat(),
     }
+
+
+def _video_problem(video):
+    if video.size > MAX_VIDEO_BYTES:
+        return _error('Video too large', f'ভিডিও {MAX_VIDEO_BYTES // 1024 // 1024}MB-এর বেশি হতে পারবে না')
+    head = video.read(12)
+    video.seek(0)
+    if head[4:8] != b'ftyp':
+        return _error('Not a video', 'এটি MP4 ভিডিও নয়')
+    return None
 
 
 def _error(message: str, detail: str, code: int = 422):
@@ -111,7 +124,15 @@ def create_social_post(request):
     found = {img.id: img for img in ProductImage.objects.filter(id__in=image_ids)}
     image_ids = [i for i in image_ids if i in found]
     uploads = request.FILES.getlist('images')
-    photo_count = len(image_ids) + len(uploads)
+    # Photos with music: one video made in the browser goes out instead of them.
+    # The product photos are only kept to show in our own list.
+    video = request.FILES.get('video')
+    if video:
+        uploads = []
+        problem = _video_problem(video)
+        if problem:
+            return problem
+    photo_count = len(image_ids) + len(uploads) or int(bool(video))
 
     # Platform rules
     limit = MAX_PHOTOS_INSTAGRAM if sps.IG in platforms else MAX_PHOTOS_FACEBOOK
@@ -151,6 +172,10 @@ def create_social_post(request):
             path = sps.save_upload(data, up.name)
             saved_paths.append(path)
             images.append({'source': 'upload', 'path': path, 'url': _abs(default_storage.url(path))})
+        if video:
+            path = default_storage.save(f'social_posts/{uuid4().hex}.mp4', video)
+            saved_paths.append(path)
+            images.append({'source': 'upload', 'video': True, 'path': path, 'url': _abs(default_storage.url(path))})
     except Exception as e:
         for path in saved_paths:
             default_storage.delete(path)
@@ -169,6 +194,46 @@ def create_social_post(request):
         message='Scheduled' if is_scheduled else 'Publishing',
         data=_serialize(post), status_code=201,
     )
+
+
+@api_view(['GET'])
+@permission_classes([IsAuthenticated, has_permission('social_posts', 'create')])
+def social_photo_file(request, pk):
+    """A product photo's bytes through the API (which sends CORS headers, unlike
+    /media/), so the browser may make a video from it."""
+    photo = ProductImage.objects.filter(pk=pk).first()
+    if not photo or not photo.image or not photo.image.storage.exists(photo.image.name):
+        return _error('Not found', 'ছবিটি পাওয়া যায়নি', 404)
+    return FileResponse(photo.image.open('rb'))
+
+
+@api_view(['POST'])
+@permission_classes([IsAuthenticated, has_permission('social_posts', 'create')])
+def post_social_video(request):
+    """A video made in the browser (AI Media) → the Facebook Page, right away.
+    The video itself is not stored; only a post record with the text and link."""
+    video = request.FILES.get('video')
+    message = (request.data.get('message') or '').strip()[:5000]
+    if not video:
+        return _error('No video', 'ভিডিও পাওয়া যায়নি')
+    problem = _video_problem(video)
+    if problem:
+        return problem
+    try:
+        result = sps.post_facebook_video(video, message)
+    except sps.MetaError as e:
+        return _error('Facebook refused it', str(e))
+    except Exception as e:
+        logger.error(f'Facebook video post failed: {e}', exc_info=True)
+        # It may have arrived even though the answer didn't.
+        return _error('Could not reach Facebook', 'ফেসবুক থেকে উত্তর আসেনি। আবার দেওয়ার আগে পেজে দেখে নিন পোস্ট হয়ে গেছে কি না', 502)
+    now = timezone.now()
+    post = SocialPost.objects.create(
+        message=message, platforms=[sps.FB], scheduled_at=now, published_at=now,
+        status=SocialPost.STATUS_PUBLISHED, results={sps.FB: result}, posted_by=request.user,
+    )
+    logger.info(f'Facebook video {result["ids"]} posted by {request.user.email}')
+    return ApiResponse(message='Posted', data=_serialize(post), status_code=201)
 
 
 @api_view(['POST'])
@@ -338,6 +403,8 @@ def boost_social_post(request, pk):
     result = (post.results or {}).get(platform) or {}
     if platform not in post.platforms or result.get('status') != 'ok' or not result.get('ids'):
         return _error('Not live', 'This post is not live on that platform')
+    if platform == sps.FB and '_' not in str(result['ids'][0]):  # a video's own id, not a post id
+        return _error('Not supported', 'Videos posted from AI Media can only be boosted on Facebook itself')
     goal = d.get('goal')
     if goal not in ads.GOALS:
         return _error('Invalid goal', 'Choose a goal')

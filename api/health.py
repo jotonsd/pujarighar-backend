@@ -76,9 +76,10 @@ def _loop() -> None:
         except Exception as e:  # never let the thread die
             logger.warning(f'Health heartbeat failed: {e}')
         try:
-            # Same once-a-minute tick publishes scheduled Social Posts.
-            from api.services.social_post_service import run_due_posts
-            run_due_posts()
+            # Same once-a-minute tick publishes scheduled Social Posts, in a
+            # thread of its own: a video can take minutes.
+            from api.services.social_post_service import publish_soon
+            publish_soon()
         except Exception as e:
             logger.warning(f'Social post dispatch failed: {e}')
         finally:
