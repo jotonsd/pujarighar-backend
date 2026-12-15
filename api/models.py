@@ -1818,6 +1818,8 @@ class SocialImage(BaseModel):
     overlay       = models.JSONField(default=dict, blank=True)
     product       = models.ForeignKey(Product, on_delete=models.SET_NULL, null=True, blank=True, related_name='+')
     product_image = models.ForeignKey(ProductImage, on_delete=models.SET_NULL, null=True, blank=True, related_name='+')
+    # ProductImage ids shown together with product_image in the same picture.
+    extra_images  = models.JSONField(default=list, blank=True)
     image         = models.ImageField(upload_to='social_ai/', blank=True)
     status        = models.CharField(max_length=10, choices=STATUS_CHOICES, default=STATUS_GENERATING)
     error         = models.CharField(max_length=300, blank=True, default='')

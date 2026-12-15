@@ -29,11 +29,23 @@ def _serialize(r: SocialImage) -> dict:
         'banner':           sis.clean_banner(r.overlay) if r.style == sis.BANNER else None,
         'product':          {'id': r.product.id, 'name_bn': r.product.name_bn, 'name_en': r.product.name_en} if r.product else None,
         'product_image_id': r.product_image_id,
+        'extra_image_ids':  r.extra_images,
         'url':              _abs(r.image.url) if r.image else None,
         'status':           r.status,
         'error':            r.error,
         'created_at':       r.created_at.isoformat(),
     }
+
+
+def _photos(d) -> list[ProductImage] | None:
+    """The chosen product photos, main one first; None when one of them is gone."""
+    extra = d.get('extra_image_ids')
+    ids = [d.get('product_image_id'), *(extra if isinstance(extra, list) else [])]
+    ids = list(dict.fromkeys(str(i) for i in ids if i))
+    if not all(i.isdigit() for i in ids):
+        return None
+    found = ProductImage.objects.select_related('product').in_bulk([int(i) for i in ids])
+    return [found[int(i)] for i in ids] if len(found) == len(ids) else None
 
 
 @api_view(['GET'])
@@ -56,11 +68,14 @@ def generate_social_image(request):
     prompt = str(d.get('prompt') or '').strip()[:1000]
     if style not in sis.STYLES or ratio not in sis.RATIOS:
         return _error('Invalid choice', 'ধরন বা সাইজ ঠিক নেই')
-    photo = None
-    if d.get('product_image_id'):
-        photo = ProductImage.objects.filter(pk=d['product_image_id']).first() if str(d['product_image_id']).isdigit() else None
-        if not photo:
-            return _error('Photo not found', 'পণ্যের ছবিটি পাওয়া যায়নি')
+    photos = _photos(d)
+    if photos is None:
+        return _error('Photo not found', 'পণ্যের ছবিটি পাওয়া যায়নি')
+    if len(photos) > sis.MAX_PHOTOS:
+        return _error('Too many photos', f'একসাথে সর্বোচ্চ {sis.MAX_PHOTOS}টি ছবি দেওয়া যায়')
+    if len(photos) > 1 and style.startswith('DRESS_'):
+        return _error('One photo only', 'পোশাকের ছবিতে একটি ছবিই দেওয়া যায়')
+    photo = photos[0] if photos else None
     if not prompt and (style == sis.CUSTOM or not photo):
         return _error('Write a prompt', 'কী ছবি চান লিখুন, অথবা একটি পণ্য ও ধরন বেছে নিন')
     if SocialImage.objects.filter(created_at__date=timezone.localdate()).count() >= sis.MAX_PER_DAY:
@@ -70,7 +85,8 @@ def generate_social_image(request):
     row = SocialImage.objects.create(
         prompt=prompt, style=style, ratio=ratio, overlay=overlay,
         text_space=overlay['position'] == 'top' and bool(overlay['headline'] or overlay['sub']),
-        product=photo.product if photo else None, product_image=photo, created_by=request.user,
+        product=photo.product if photo else None, product_image=photo,
+        extra_images=[x.id for x in photos[1:]], created_by=request.user,
     )
     sis.generate_soon(row)
     logger.info(f'AI image {row.id} requested by {request.user.email}')
@@ -84,12 +100,11 @@ def suggest_image_prompts(request):
     key = SiteSetting.get().agnes_api_key
     if not key:
         return _error('Not set up', 'সেটিংস → এআই সহায়তা থেকে Agnes API কী দিন')
-    pk = str(d.get('product_image_id') or '')
-    photo = ProductImage.objects.select_related('product').filter(pk=pk).first() if pk.isdigit() else None
-    if not photo:
+    photos = _photos(d)
+    if not photos:
         return _error('Choose a product', 'আগে একটি পণ্য বেছে নিন')
     try:
-        return ApiResponse(message='Ideas', data={'ideas': sis.suggest_prompts(photo, str(d.get('style') or ''), key)})
+        return ApiResponse(message='Ideas', data={'ideas': sis.suggest_prompts(photos[:sis.MAX_PHOTOS], str(d.get('style') or ''), key)})
     except sis.ImageError as e:
         return _error('AI unavailable', str(e), 503)
     except Exception as e:

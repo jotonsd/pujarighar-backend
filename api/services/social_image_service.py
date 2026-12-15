@@ -52,6 +52,7 @@ _MAX_INPUT_SIDE = 1280
 # A row still GENERATING after this was interrupted (server restart).
 STUCK_AFTER = timedelta(minutes=10)
 MAX_PER_DAY = 50
+MAX_PHOTOS = 4  # product photos combined in one picture
 
 # 4:5 is Instagram's tallest feed photo, so no 3:4 here (it would get white bars).
 RATIOS = ('1:1', '9:16', '16:9')
@@ -91,12 +92,13 @@ def _fallback_plan(row: SocialImage) -> str:
     ) if x)
 
 
-def _plan_question(row: SocialImage) -> str:
+def _plan_question(row: SocialImage, count: int = 1) -> str:
     scene = STYLES[row.style]
     product = row.product_image_id
     return '\n'.join(x for x in (
         'You are the art director of a Bangladeshi online shop for Hindu puja goods.',
         'Look at the product in the photo. Ignore its background, hands, text and watermarks.' if product else '',
+        f'The photo shows {count} separate products side by side. All {count} must be in the picture together, as one natural group.' if count > 1 else '',
         f'Plan a brand-new advertising photograph{" of it" if product else ""}' + (f': {scene}.' if scene else '.'),
         f'The shop owner asks for this (may be in Bengali). It comes first, also where it differs from the line above; include every thing they mention: "{row.prompt}"' if row.prompt else '',
         'Write ONE English paragraph of 70-110 words for an image generator. Say: '
@@ -136,15 +138,25 @@ def clean_banner(raw) -> dict:
     }
 
 
-def _banner_facts(row: SocialImage) -> str:
-    p = row.product
-    if not p:
-        return ''
-    price, before = p.effective_price, p.original_price
-    facts = f'পণ্য: {p.name_bn} | দাম: ৳{price:.0f}'
-    if before > price:
-        facts += f' | আগের দাম: ৳{before:.0f} | ছাড়: {int((before - price) / before * 100)}%'
-    return facts
+def photos_of(row: SocialImage) -> list[ProductImage]:
+    """Every product photo that goes into the picture, the main one first."""
+    if not row.product_image_id:
+        return []
+    extra = ProductImage.objects.select_related('product').in_bulk(row.extra_images)
+    return [row.product_image, *(extra[i] for i in row.extra_images if i in extra)]
+
+
+def _banner_facts(photos: list[ProductImage]) -> str:
+    products = {x.product_id: x.product for x in photos}
+    if len(products) > 1:  # each has its own price, so only the admin's words may name one
+        return 'পণ্যগুলো: ' + ', '.join(p.name_bn for p in products.values())
+    for p in products.values():
+        price, before = p.effective_price, p.original_price
+        facts = f'পণ্য: {p.name_bn} | দাম: ৳{price:.0f}'
+        if before > price:
+            facts += f' | আগের দাম: ৳{before:.0f} | ছাড়: {int((before - price) / before * 100)}%'
+        return facts
+    return ''
 
 
 def _banner_design(key: str, row: SocialImage, facts: str, photo: str | None) -> tuple[dict, str]:
@@ -197,41 +209,73 @@ def _banner_design(key: str, row: SocialImage, facts: str, photo: str | None) ->
     raise ImageError('AI ব্যানারের লেখা সাজাতে পারেনি — নির্দেশনা একটু স্পষ্ট করে আবার চেষ্টা করুন')
 
 
-def _make_banner(row: SocialImage, key: str, facts: str) -> bytes:
+def _make_banner(row: SocialImage, key: str) -> bytes:
     """Sets row.overlay to the words; returns the photograph they go on."""
-    photo = _input_photo(row.product_image) if row.product_image_id else None
-    with ThreadPoolExecutor(1) as pool:  # no database use inside
-        cut = pool.submit(_cut_out, key, photo) if photo else None
-        words, scene = _banner_design(key, row, facts, photo)
-        cut = _place(cut.result(), row.ratio) if cut else None
+    photos = photos_of(row)
+    facts, inputs = _banner_facts(photos), [_input_photo(x) for x in photos]
+    many = len(inputs) > 1
+    with ThreadPoolExecutor(5) as pool:  # no database use inside
+        cuts = [pool.submit(_cut_out, key, x) for x in inputs]
+        words, scene = _banner_design(key, row, facts, _sheet(inputs))
+        cut = _place([c.result() for c in cuts], row.ratio, 0.33) if cuts else None
     row.overlay = words
     prompt = (
         f'A real advertising photograph, shot with a full-frame camera and an 85mm lens. {scene} '
         f'The upper two thirds of the frame is only a plain, softly lit, out-of-focus wall in deep {words["color"]}, with gentle natural light falloff and nothing on it. '
-        + ('The item from the given photo is the hero, sharp and in focus, at the same place and the same size in the frame as in the given photo, all of it below the middle. It really rests on the surface, with true contact shadows and reflections, '
-           'lit by the same warm light as everything around it, with small props beside it. Keep its design, colours, material and pieces; its angle may change to sit naturally. '
+        + ((f'The {len(inputs)} items from the given photo are the heroes, all of them present, none added or left out,' if many else 'The item from the given photo is the hero,')
+           + ' sharp and in focus, at the same place and the same size in the frame as in the given photo, all below the middle, really resting on the surface, with true contact shadows and reflections, '
+             'lit by the same warm light as everything around, with small props beside. Keep the design, colours, material and pieces exactly; the angle may change to sit naturally. '
            if cut else 'The real objects are only in the bottom third of the frame, resting on the surface with true contact shadows. ')
         + 'Slightly uneven, hand-arranged styling, shallow depth of field, real textures, fine film grain. '
           'Not an illustration, not 3D, not a template: no confetti, no light rays, no glow or halo, no floating objects, no mirrored corners, no border or frame. ' + _NO_TEXT)
     return _draw(key, prompt, '2K', row.ratio, cut)
 
 
-def _place(cut: str, ratio: str) -> str:
-    """The cut-out product, small, at the bottom of an empty frame of the final shape. The image
-    model keeps the layout of the photo it is given, so this keeps the product clear of the words."""
-    img = Image.open(BytesIO(base64.b64decode(cut.split(',', 1)[1]))).convert('RGB')
-    box = ImageChops.difference(img, Image.new('RGB', img.size, 'white')).convert('L').point(lambda v: 255 if v > 24 else 0).getbbox()
-    img = img.crop(box) if box else img
+def _open(uri: str) -> Image.Image:
+    return Image.open(BytesIO(base64.b64decode(uri.split(',', 1)[1]))).convert('RGB')
+
+
+def _jpeg_uri(img: Image.Image) -> str:
+    buf = BytesIO()
+    img.save(buf, 'JPEG', quality=92)
+    return _data_uri(buf.getvalue())
+
+
+def _sheet(inputs: list[str]) -> str | None:
+    """The photos side by side as one picture, for the model that looks at them."""
+    if len(inputs) < 2:
+        return inputs[0] if inputs else None
+    sheet = Image.new('RGB', (640 * len(inputs), 640), 'white')
+    for n, uri in enumerate(inputs):
+        img = _open(uri)
+        img.thumbnail((620, 620))
+        sheet.paste(img, (640 * n + (640 - img.width) // 2, (640 - img.height) // 2))
+    return _jpeg_uri(sheet)
+
+
+def _place(cuts: list[str], ratio: str, height: float) -> str:
+    """The cut-out products together at the bottom of an empty frame of the final shape, using
+    `height` of it. The image model keeps the layout of the photo it is given, so this decides
+    where the products stand and keeps them clear of the words."""
     a, b = (int(x) for x in ratio.split(':'))
     k = 1280 / max(a, b)
     w, h = round(a * k), round(b * k)
-    scale = min(w * 0.62 / img.width, h * 0.33 / img.height)
-    img = img.resize((max(1, round(img.width * scale)), max(1, round(img.height * scale))), Image.LANCZOS)
     frame = Image.new('RGB', (w, h), 'white')
-    frame.paste(img, ((w - img.width) // 2, round(h * 0.95) - img.height))
-    buf = BytesIO()
-    frame.save(buf, 'JPEG', quality=92)
-    return _data_uri(buf.getvalue())
+    # A tall frame is too narrow for three in a row.
+    per_row = 2 if b > a and len(cuts) > 2 else len(cuts)
+    rows = [cuts[i:i + per_row] for i in range(0, len(cuts), per_row)]
+    row_h, bottom = h * height / len(rows), h * 0.95
+    for row in reversed(rows):
+        slot = w * (0.62 if len(row) == 1 else 0.92) / len(row)
+        for n, uri in enumerate(row):
+            img = _open(uri)
+            box = ImageChops.difference(img, Image.new('RGB', img.size, 'white')).convert('L').point(lambda v: 255 if v > 24 else 0).getbbox()
+            img = img.crop(box) if box else img
+            scale = min(slot * (1 if len(row) == 1 else 0.9) / img.width, row_h * 0.96 / img.height)
+            img = img.resize((max(1, round(img.width * scale)), max(1, round(img.height * scale))), Image.LANCZOS)
+            frame.paste(img, (round(w / 2 + (n - (len(row) - 1) / 2) * slot - img.width / 2), round(bottom) - img.height))
+        bottom -= row_h
+    return _jpeg_uri(frame)
 
 
 def _input_photo(photo: ProductImage) -> str:
@@ -294,9 +338,9 @@ def _cut_out(key: str, photo: str) -> str:
         return photo
 
 
-def _plan(key: str, row: SocialImage, photo: str | None) -> str:
+def _plan(key: str, row: SocialImage, photo: str | None, count: int = 1) -> str:
     try:
-        return _ask(key, _plan_question(row), photo) or _fallback_plan(row)
+        return _ask(key, _plan_question(row, count), photo) or _fallback_plan(row)
     except Exception as e:
         logger.warning(f'AI image planning failed, using the plain prompt: {e}')
         return _fallback_plan(row)
@@ -304,17 +348,25 @@ def _plan(key: str, row: SocialImage, photo: str | None) -> str:
 
 def make_picture(row: SocialImage, key: str) -> bytes:
     if row.style == BANNER:
-        return _make_banner(row, key, _banner_facts(row))
-    if not row.product_image_id:
-        return _draw(key, f'{_plan(key, row, None)}\n\nPhotorealistic commercial photography, rich detail. {_NO_TEXT}', '2K', row.ratio)
-    photo = _input_photo(row.product_image)
-    with ThreadPoolExecutor(2) as pool:  # no database use inside these
-        plan, cut = pool.submit(_plan, key, row, photo), pool.submit(_cut_out, key, photo)
-        plan, cut = plan.result(), cut.result()
-    keep = ('The garment is the item in the given cut-out photo: use exactly that garment, with the same colour, fabric, border, print and embroidery; only how it is worn or displayed changes.'
-            if row.style.startswith('DRESS_') else
-            'The product is the item in the given cut-out photo: keep its design, colours, material and pieces, but show it from the new camera angle, at the new size, lit by the new scene.')
-    return _draw(key, f'{plan}\n\n{keep} Photorealistic commercial photography, rich detail. {_NO_TEXT}', '2K', row.ratio, cut)
+        return _make_banner(row, key)
+    inputs = [_input_photo(x) for x in photos_of(row)]
+    finish = f'Photorealistic commercial photography, rich detail. {_NO_TEXT}'
+    if not inputs:
+        return _draw(key, f'{_plan(key, row, None)}\n\n{finish}', '2K', row.ratio)
+    with ThreadPoolExecutor(5) as pool:  # no database use inside these
+        plan = pool.submit(_plan, key, row, _sheet(inputs), len(inputs))
+        cuts = [pool.submit(_cut_out, key, x) for x in inputs]
+        plan, cuts = plan.result(), [c.result() for c in cuts]
+    if len(cuts) > 1:
+        cut = _place(cuts, row.ratio, 0.5)
+        keep = (f'The products are the {len(cuts)} items in the given cut-out photo: all of them together in this one scene, none added or left out, about where they are in that photo. '
+                'Keep the exact design, colours, material and pieces of each, resting naturally on the same surface with true contact shadows, lit by the new scene.')
+    else:
+        cut = cuts[0]
+        keep = ('The garment is the item in the given cut-out photo: use exactly that garment, with the same colour, fabric, border, print and embroidery; only how it is worn or displayed changes.'
+                if row.style.startswith('DRESS_') else
+                'The product is the item in the given cut-out photo: keep its design, colours, material and pieces, but show it from the new camera angle, at the new size, lit by the new scene.')
+    return _draw(key, f'{plan}\n\n{keep} {finish}', '2K', row.ratio, cut)
 
 
 def _ask_gemini(question: str, jpeg: bytes) -> str:
@@ -337,20 +389,21 @@ def _ask_gemini(question: str, jpeg: bytes) -> str:
         return ''
 
 
-def suggest_prompts(photo: ProductImage, style: str, key: str) -> list[str]:
-    """Three ready-to-use Bengali prompts for one product."""
-    p = photo.product
+def suggest_prompts(photos: list[ProductImage], style: str, key: str) -> list[str]:
+    """Three ready-to-use Bengali prompts for the product, or for several products together."""
+    p = photos[0].product
     desc = re.sub(r'\s+', ' ', re.sub(r'<[^>]+>', ' ', p.description_bn or p.description_en or '')).strip()[:300]
     question = '\n'.join(x for x in (
         'তুমি একটি বাংলাদেশি পূজার সামগ্রীর দোকানের বিজ্ঞাপনের আর্ট ডিরেক্টর। ছবির পণ্যটি দেখো।',
         f'দোকানে পণ্যের নাম: {p.name_bn}' + (f' | বিবরণ: {desc}' if desc else '') + '। নাম ছবির সাথে না মিললে ছবিটিকেই ঠিক ধরবে।',
         f'ছবির ধরন: {STYLES[style]}' if STYLES.get(style) else '',
+        f'ছবিতে পাশাপাশি {len(photos)}টি জিনিস আছে ({", ".join(dict.fromkeys(x.product.name_bn for x in photos))})। প্রতিটি নির্দেশনায় সবগুলো একসাথে এক ছবিতে থাকবে।' if len(photos) > 1 else '',
         'এই পণ্যের নতুন বিজ্ঞাপনের ছবির জন্য একে অন্যের থেকে একদম আলাদা ৩টি নির্দেশনা লেখো। প্রতিটি ১–২ বাক্যে, সহজ, প্রচলিত ও শুদ্ধ বাংলায়: '
         'পণ্যটি কোথায় ও কীভাবে থাকবে, চারপাশে কী কী থাকবে, আলো ও আবহ কেমন। যা ক্যামেরায় দেখা যায় শুধু তা-ই লিখবে। '
         'দাম, অফার, স্লোগান বা ছবিতে কোনো লেখার কথা বলবে না। দেব-দেবী ও পূজার সামগ্রীর সম্মান বজায় রাখবে।',
         'ঠিক ৩টি লাইন দাও, প্রতিটি লাইনে একটি করে নির্দেশনা, শুরুতে "1.", "2.", "3."। আর কিছু লিখবে না।',
     ) if x)
-    picture = _input_photo(photo)
+    picture = _sheet([_input_photo(x) for x in photos])
     for attempt in range(2):
         try:
             answer = (attempt == 0 and _ask_gemini(question, base64.b64decode(picture.split(',', 1)[1]))) or _ask(key, question, picture)
