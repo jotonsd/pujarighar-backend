@@ -13,6 +13,7 @@ from rest_framework.permissions import IsAuthenticated
 from api.models import Product, ProductImage, SocialPost
 from api.permissions import IsAdmin, has_permission
 from api.services import social_post_service as sps
+from api.services.social_page_sync import sync_page_posts
 from api.utils.pagination import paginate_queryset
 from api.utils.response import ApiResponse
 
@@ -99,6 +100,19 @@ def list_social_posts(request):
 
 
 @api_view(['POST'])
+@permission_classes([IsAuthenticated, has_permission('social_posts', 'view')])
+def sync_social_posts(request):
+    """Bring in posts made on Facebook itself; the feed asks for this when opened."""
+    try:
+        return ApiResponse(message='Synced', data={'changed': sync_page_posts()})
+    except sps.MetaError as e:
+        return _error('Facebook refused it', str(e))
+    except Exception as e:
+        logger.error(f'Facebook Page sync failed: {e}', exc_info=True)
+        return _error('Could not reach Facebook', 'ফেসবুকের সাথে যোগাযোগ করা যায়নি', 502)
+
+
+@api_view(['POST'])
 @permission_classes([IsAuthenticated, has_permission('social_posts', 'create')])
 def create_social_post(request):
     d = request.data
@@ -124,7 +138,7 @@ def create_social_post(request):
     found = {img.id: img for img in ProductImage.objects.filter(id__in=image_ids)}
     image_ids = [i for i in image_ids if i in found]
     uploads = request.FILES.getlist('images')
-    # Photos with music: one video made in the browser goes out instead of them.
+    # One video made in the browser (from AI Media, or photos with music) goes out instead of photos.
     # The product photos are only kept to show in our own list.
     video = request.FILES.get('video')
     if video:
@@ -205,35 +219,6 @@ def social_photo_file(request, pk):
     if not photo or not photo.image or not photo.image.storage.exists(photo.image.name):
         return _error('Not found', 'ছবিটি পাওয়া যায়নি', 404)
     return FileResponse(photo.image.open('rb'))
-
-
-@api_view(['POST'])
-@permission_classes([IsAuthenticated, has_permission('social_posts', 'create')])
-def post_social_video(request):
-    """A video made in the browser (AI Media) → the Facebook Page, right away.
-    The video itself is not stored; only a post record with the text and link."""
-    video = request.FILES.get('video')
-    message = (request.data.get('message') or '').strip()[:5000]
-    if not video:
-        return _error('No video', 'ভিডিও পাওয়া যায়নি')
-    problem = _video_problem(video)
-    if problem:
-        return problem
-    try:
-        result = sps.post_facebook_video(video, message)
-    except sps.MetaError as e:
-        return _error('Facebook refused it', str(e))
-    except Exception as e:
-        logger.error(f'Facebook video post failed: {e}', exc_info=True)
-        # It may have arrived even though the answer didn't.
-        return _error('Could not reach Facebook', 'ফেসবুক থেকে উত্তর আসেনি। আবার দেওয়ার আগে পেজে দেখে নিন পোস্ট হয়ে গেছে কি না', 502)
-    now = timezone.now()
-    post = SocialPost.objects.create(
-        message=message, platforms=[sps.FB], scheduled_at=now, published_at=now,
-        status=SocialPost.STATUS_PUBLISHED, results={sps.FB: result}, posted_by=request.user,
-    )
-    logger.info(f'Facebook video {result["ids"]} posted by {request.user.email}')
-    return ApiResponse(message='Posted', data=_serialize(post), status_code=201)
 
 
 @api_view(['POST'])

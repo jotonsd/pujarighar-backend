@@ -212,7 +212,7 @@ def get_engagement(fb_ids: list[str], ig_ids: list[str]) -> dict:
         if cached is None:
             fields = ','.join(
                 [f'reactions.type({t}).limit(0).summary(total_count).as(r_{t.lower()})' for t in REACTION_TYPES]
-                + ['comments.limit(0).summary(true)', 'shares']
+                + ['comments.limit(0).summary(true)', 'shares', 'full_picture']
             )
             body = _batch_get(fb_ids, token, fields)
             cached = {}
@@ -224,6 +224,7 @@ def get_engagement(fb_ids: list[str], ig_ids: list[str]) -> dict:
                     'total_reactions': sum(reactions.values()),
                     'comments': ((row.get('comments') or {}).get('summary') or {}).get('total_count', 0),
                     'shares': (row.get('shares') or {}).get('count', 0),
+                    'picture': row.get('full_picture'),  # its address changes, so it is never stored
                 }
             cache.set(key, cached, _ENGAGEMENT_TTL)
         out['facebook'] = cached

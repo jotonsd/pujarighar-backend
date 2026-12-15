@@ -1719,6 +1719,8 @@ class SocialPost(BaseModel):
     `images` holds what to attach, in order:
       {"source": "product", "product_image_id": 12, "url": "https://..."}
       {"source": "upload",  "path": "social_posts/abc.jpg", "url": "https://..."}
+      {"source": "facebook", "video": true}   a post made on Facebook itself (social_page_sync)
+    An item with "video": true is a video; one with a path goes out instead of the photos.
     Uploaded files are only kept until the post is published, then deleted
     (path/url cleared) — nothing extra stays in storage.
 

@@ -284,8 +284,8 @@ urlpatterns = [
     # ─── Social posts: Facebook Page + Instagram (admin panel) ─────────────────
     path('social-posts/',                              views.list_social_posts,           name='social-post-list'),
     path('social-posts/create/',                       views.create_social_post,          name='social-post-create'),
-    path('social-posts/video/',                        views.post_social_video,           name='social-post-video'),
     path('social-posts/photo/<int:pk>/',              views.social_photo_file,           name='social-post-photo'),
+    path('social-posts/sync/',                         views.sync_social_posts,           name='social-post-sync'),
     path('social-posts/connection/',                   views.social_connection_info,      name='social-post-connection'),
     path('social-posts/<uuid:pk>/cancel/',             views.cancel_social_post,          name='social-post-cancel'),
     path('social-posts/<uuid:pk>/delete/<str:platform>/', views.delete_social_post_platform, name='social-post-delete-platform'),

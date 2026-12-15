@@ -238,7 +238,6 @@ def _publish_facebook(post: SocialPost, photos: list[bytes]) -> dict:
 
 
 def post_facebook_video(video, message: str) -> dict:
-    """Hands an uploaded MP4 straight to the Page; nothing is kept here."""
     page_id, token = _credentials()
     result = _check(requests.post(
         f'https://graph-video.facebook.com/{_API_VERSION}/{page_id}/videos',
