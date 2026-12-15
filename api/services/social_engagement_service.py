@@ -424,6 +424,7 @@ CAPTION_TYPES = {
     'FESTIVAL': 'পূজা / উৎসবের পোস্ট: শুভেচ্ছা ও ভক্তিভাব দিয়ে শুরু, উৎসবের প্রস্তুতির সাথে পণ্যকে মেলাও। কোন উৎসব তা নির্দেশনায় না থাকলে নির্দিষ্ট উৎসবের নাম বা তারিখ বানাবে না।',
     'NEW_ARRIVAL': 'নতুন পণ্য: নতুন এসেছে এই আনন্দ দিয়ে শুরু, পণ্যের বিশেষত্ব তুলে ধরো।',
     'COMBO': 'কম্বো / প্যাকেজ: কী কী একসাথে পাওয়া যাচ্ছে তালিকা আকারে দেখাও, একসাথে নেওয়ার সুবিধা বলো।',
+    'PRODUCT': 'পণ্য পরিচিতি: পণ্যটি কী, কোথায় লাগে, কেন ভালো লাগবে তা সহজভাবে তুলে ধরো। এটি সেল বা অফারের পোস্ট নয়; "সেল", "অফার" বা "ছাড়" লিখবে না।',
     'DEVOTIONAL': 'ভক্তিমূলক পোস্ট: বিক্রির চাপ ছাড়া ভক্তি ও অনুভূতির কথা, পণ্যের উল্লেখ হালকাভাবে।',
     'FREE_DELIVERY': 'ফ্রি ডেলিভারি অফার: প্রথম লাইনেই ফ্রি ডেলিভারির কথা। শর্ত (এলাকা, ন্যূনতম অর্ডার, মেয়াদ) শুধু নির্দেশনায় থাকলে লিখবে।',
     'LAST_CHANCE': 'শেষ সুযোগ: অফার শেষ হয়ে আসছে, এখনই অর্ডার করার মনে করিয়ে দেওয়া পোস্ট। কবে শেষ তা নির্দেশনায় না থাকলে নির্দিষ্ট দিন বা সময় লিখবে না।',
@@ -442,6 +443,9 @@ CAPTION_TYPES = {
     'GREETING': 'শুভেচ্ছা: শুভ সকাল, একাদশী বা সাধারণ দিনের ছোট ভক্তিময় শুভেচ্ছা, ৩–৪ লাইন, বিক্রির চাপ নয়। আজ কোন তিথি তা নির্দেশনায় না থাকলে দাবি করবে না।',
 }
 
+# No selling: these never mention a price.
+SOFT_TYPES = ('DEVOTIONAL', 'QUESTION', 'GREETING')
+
 # These are about one real fact only the admin has; without it the AI would make it up.
 CAPTION_NEEDS_NOTE = {
     'PROMO_CODE': 'প্রোমো কোডটি লিখুন',
@@ -451,7 +455,9 @@ CAPTION_NEEDS_NOTE = {
 
 
 def generate_caption(product_ids: list[int], instruction: str, draft: str, platforms: list[str], link: str,
-                     caption_type: str = 'AUTO') -> str:
+                     caption_type: str = 'AUTO', publish_at=None, avoid: list[str] | None = None) -> str:
+    """publish_at: when a planned post goes out, so dates and greetings fit that
+    day, not today. avoid: opening lines already used, to keep a plan varied."""
     s = SiteSetting.get()
     if not s.gemini_api_key:
         raise RuntimeError('Gemini API key is not set in Settings → AI.')
@@ -463,14 +469,16 @@ def generate_caption(product_ids: list[int], instruction: str, draft: str, platf
     prompt = '\n'.join(x for x in [
         'তুমি "পূজারিঘর" (PujariGhar) নামের একটি বাংলাদেশি অনলাইন পূজার সামগ্রীর দোকানের সোশ্যাল মিডিয়া কপিরাইটার।',
         'একটি ফেসবুক' + (' ও ইনস্টাগ্রাম' if instagram else '') + ' পোস্টের লেখা লেখো।',
-        f'আজকের তারিখ: {timezone.localdate():%d-%m-%Y} (দিন-মাস-বছর)।',
+        (f'পোস্টটি প্রকাশ হবে {timezone.localtime(publish_at):%d-%m-%Y} তারিখে (দিন-মাস-বছর), সময় {timezone.localtime(publish_at):%H:%M} (২৪ ঘণ্টার হিসাবে)। '
+         'এই দিনটিকেই "আজ" ধরে লেখো।') if publish_at else f'আজকের তারিখ: {timezone.localdate():%d-%m-%Y} (দিন-মাস-বছর)।',
         f'পোস্টের ধরন: {CAPTION_TYPES.get(caption_type) or CAPTION_TYPES["AUTO"]}',
         'নিয়ম:',
         '- ছাড়ের পরিমাণ, অফারের শেষ তারিখ/সময়, স্টক সংখ্যা, ফ্রি ডেলিভারি বা উপহার — পণ্যের তথ্য বা নির্দেশনায় না থাকলে লিখবে না।',
         '- Markdown ব্যবহার করবে না (** বা __ নয়), ফেসবুকে এগুলো চিহ্ন হিসেবেই দেখা যায়।',
         '- পুরো লেখা বাংলায়, সহজ ও আন্তরিক ভাষায়, ভক্তিভাব বজায় রেখে।',
         '- শুরুতে মনোযোগ কাড়ার মতো একটি লাইন, তারপর ২–৪ লাইনে পণ্যের মূল দিক; প্রাসঙ্গিক ইমোজি পরিমিত ব্যবহার করো।',
-        '- পণ্যের দাম দেওয়া থাকলে দাম উল্লেখ করো, দাম বানিয়ে লিখবে না, যা দেওয়া নেই তা দাবি করবে না।',
+        ('- পণ্যের দাম উল্লেখ করবে না, যা দেওয়া নেই তা দাবি করবে না।' if caption_type in SOFT_TYPES else
+         '- পণ্যের দাম দেওয়া থাকলে দাম উল্লেখ করো, দাম বানিয়ে লিখবে না, যা দেওয়া নেই তা দাবি করবে না।'),
         '- শেষে অর্ডারের আহ্বান: ইনবক্সে মেসেজ করুন, ওয়েবসাইট ভিজিট করুন ও অ্যাপ ডাউনলোড করুন।',
         f'- হ্যাশট্যাগের ঠিক আগে হুবহু এই দুই লাইন রাখো (ডোমেইন বদলাবে না, https:// বা www যোগ করবে না):\n{CTA_LINES}',
         f'- একদম শেষে ৬–১২টি প্রাসঙ্গিক হ্যাশট্যাগ (বাংলা ও ইংরেজি মিলিয়ে), #pujarighar অবশ্যই থাকবে{"; মোট ৩০টির বেশি নয়" if instagram else ""}।',
@@ -478,6 +486,7 @@ def generate_caption(product_ids: list[int], instruction: str, draft: str, platf
         '- মোট ১২০০ অক্ষরের মধ্যে।',
         ('পণ্য:\n' + '\n'.join(f'{i + 1}. {line}' for i, line in enumerate(products))) if products else '',
         f'অতিরিক্ত নির্দেশনা: {instruction.strip()}' if instruction.strip() else '',
+        ('এই শুরুর লাইনগুলো আগে ব্যবহার হয়েছে, এগুলোর থেকে আলাদা ভাবনা ও শুরু দিয়ে লেখো:\n' + '\n'.join(f'- {a}' for a in avoid)) if avoid else '',
         f'বর্তমান খসড়া (চাইলে এর ভাবনা কাজে লাগাও):\n{draft.strip()[:1500]}' if draft.strip() else '',
     ] if x)
 

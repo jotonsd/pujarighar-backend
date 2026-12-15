@@ -76,7 +76,8 @@ def list_social_posts(request):
         # Waiting to go out, soonest first.
         qs = qs.filter(status=SocialPost.STATUS_SCHEDULED).order_by('scheduled_at')
     else:
-        qs = qs.exclude(status__in=trash)
+        # Drafts live only in the AI plan section until approved.
+        qs = qs.exclude(status__in=[*trash, SocialPost.STATUS_DRAFT])
     post_type = request.query_params.get('post_type')
     if post_type in (SocialPost.TYPE_FEED, SocialPost.TYPE_STORY):
         qs = qs.filter(post_type=post_type)

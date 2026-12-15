@@ -40,7 +40,7 @@ from django.db import close_old_connections, connection
 from django.utils import timezone
 from PIL import Image, ImageOps
 
-from api.models import ProductImage, SiteSetting, SocialPost
+from api.models import Product, ProductImage, SiteSetting, SocialPost
 
 logger = logging.getLogger(__name__)
 
@@ -361,6 +361,15 @@ def publish(post: SocialPost) -> None:
     logger.info(f'Social post {post.id} {post.status}: {results}')
 
 
+def _out_of_stock(post: SocialPost) -> bool:
+    """A planned post may go out days after it was approved; its product can
+    have sold out or been switched off meanwhile."""
+    if not post.product_ids:
+        return False
+    products = Product.objects.filter(id__in=post.product_ids, is_active=True)
+    return not any(p.stock_on_hand > 0 for p in products)
+
+
 def run_due_posts() -> None:
     """Publish every post whose time has come. Claiming is a conditional
     UPDATE, so concurrent callers (several workers' heartbeat threads, the
@@ -378,7 +387,14 @@ def run_due_posts() -> None:
             status=SocialPost.STATUS_PUBLISHING, updated_at=timezone.now(),
         )
         if claimed:
-            publish(SocialPost.objects.get(id=pid))
+            post = SocialPost.objects.get(id=pid)
+            if post.ai_type and _out_of_stock(post):
+                post.status = SocialPost.STATUS_CANCELLED
+                post.results = {'error': 'পণ্যের স্টক শেষ বা পণ্যটি বন্ধ, তাই পোস্টটি হয়নি।'}
+                post.save(update_fields=['status', 'results', 'updated_at'])
+                logger.info(f'Planned social post {post.id} skipped: product out of stock')
+                continue
+            publish(post)
 
 
 def publish_soon() -> None:

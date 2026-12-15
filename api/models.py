@@ -1722,6 +1722,8 @@ class SocialPost(BaseModel):
     TYPE_STORY = 'STORY'
     TYPE_CHOICES = [(TYPE_FEED, 'Feed post'), (TYPE_STORY, 'Story')]
 
+    # Written by the AI planner, waiting for someone to approve it. Never published.
+    STATUS_DRAFT      = 'DRAFT'
     STATUS_SCHEDULED  = 'SCHEDULED'
     STATUS_PUBLISHING = 'PUBLISHING'
     STATUS_PUBLISHED  = 'PUBLISHED'
@@ -1731,6 +1733,7 @@ class SocialPost(BaseModel):
     # Every platform it went out on was deleted afterwards (shown in Trash).
     STATUS_DELETED    = 'DELETED'
     STATUS_CHOICES = [
+        (STATUS_DRAFT,      'Draft'),
         (STATUS_SCHEDULED,  'Scheduled'),
         (STATUS_PUBLISHING, 'Publishing'),
         (STATUS_PUBLISHED,  'Published'),
@@ -1759,6 +1762,9 @@ class SocialPost(BaseModel):
     results      = models.JSONField(default=dict, blank=True)
     published_at = models.DateTimeField(null=True, blank=True)
     posted_by    = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, related_name='social_posts')
+    # Set only on AI-planned posts: the caption type and the admin's note it was written from.
+    ai_type      = models.CharField(max_length=20, blank=True, default='')
+    ai_note      = models.TextField(blank=True, default='')
 
     class Meta:
         ordering = ['-created_at']

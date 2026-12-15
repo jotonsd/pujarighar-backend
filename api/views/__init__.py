@@ -74,6 +74,9 @@ from .social_post_views import (
     cancel_social_post, delete_social_post_facebook, delete_social_post_platform,
     ads_account_info, ads_account_daily, list_social_ads, ads_search, ads_estimate, boost_social_post, social_ad_campaign_action,
 )
+from .social_plan_views import (
+    list_social_plan, create_social_plan, social_plan_detail, write_social_plan, approve_social_plan, clear_social_plan,
+)
 from .marketing_export_views import export_product_images_zip
 from .discount_views import list_discounts, create_discount, bulk_create_discount, toggle_discount, update_discount, bulk_update_discount, delete_discount, bulk_delete_discount
 from .review_views import (
