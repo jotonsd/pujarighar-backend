@@ -1814,6 +1814,8 @@ class SocialImage(BaseModel):
     style         = models.CharField(max_length=20)
     ratio         = models.CharField(max_length=5, default='1:1')
     text_space    = models.BooleanField(default=True)
+    # What the browser draws over the picture: headline, sub, badge, position, logo, website.
+    overlay       = models.JSONField(default=dict, blank=True)
     product       = models.ForeignKey(Product, on_delete=models.SET_NULL, null=True, blank=True, related_name='+')
     product_image = models.ForeignKey(ProductImage, on_delete=models.SET_NULL, null=True, blank=True, related_name='+')
     image         = models.ImageField(upload_to='social_ai/', blank=True)

@@ -25,7 +25,8 @@ def _serialize(r: SocialImage) -> dict:
         'prompt':           r.prompt,
         'style':            r.style,
         'ratio':            r.ratio,
-        'text_space':       r.text_space,
+        'overlay':          sis.clean_overlay(r.overlay),
+        'banner':           sis.clean_banner(r.overlay) if r.style == sis.BANNER else None,
         'product':          {'id': r.product.id, 'name_bn': r.product.name_bn, 'name_en': r.product.name_en} if r.product else None,
         'product_image_id': r.product_image_id,
         'url':              _abs(r.image.url) if r.image else None,
@@ -64,8 +65,11 @@ def generate_social_image(request):
         return _error('Write a prompt', 'কী ছবি চান লিখুন, অথবা একটি পণ্য ও ধরন বেছে নিন')
     if SocialImage.objects.filter(created_at__date=timezone.localdate()).count() >= sis.MAX_PER_DAY:
         return _error('Daily limit', f'আজকের সীমা ({sis.MAX_PER_DAY}টি ছবি) শেষ — কাল আবার চেষ্টা করুন', 429)
+    # A banner's words are picked out of the prompt while it is being made.
+    overlay = sis.clean_overlay({} if style == sis.BANNER else d.get('overlay'))
     row = SocialImage.objects.create(
-        prompt=prompt, style=style, ratio=ratio, text_space=bool(d.get('text_space', True)),
+        prompt=prompt, style=style, ratio=ratio, overlay=overlay,
+        text_space=overlay['position'] == 'top' and bool(overlay['headline'] or overlay['sub']),
         product=photo.product if photo else None, product_image=photo, created_by=request.user,
     )
     sis.generate_soon(row)
@@ -73,12 +77,37 @@ def generate_social_image(request):
     return ApiResponse(message='Generating', data=_serialize(row), status_code=201)
 
 
-@api_view(['DELETE'])
+@api_view(['POST'])
+@permission_classes(CAN_POST)
+def suggest_image_prompts(request):
+    d = request.data
+    key = SiteSetting.get().agnes_api_key
+    if not key:
+        return _error('Not set up', 'সেটিংস → এআই সহায়তা থেকে Agnes API কী দিন')
+    pk = str(d.get('product_image_id') or '')
+    photo = ProductImage.objects.select_related('product').filter(pk=pk).first() if pk.isdigit() else None
+    if not photo:
+        return _error('Choose a product', 'আগে একটি পণ্য বেছে নিন')
+    try:
+        return ApiResponse(message='Ideas', data={'ideas': sis.suggest_prompts(photo, str(d.get('style') or ''), key)})
+    except sis.ImageError as e:
+        return _error('AI unavailable', str(e), 503)
+    except Exception as e:
+        logger.warning(f'AI image ideas failed: {e}')
+        return _error('AI unavailable', 'AI উত্তর দেয়নি — একটু পরে আবার চেষ্টা করুন', 503)
+
+
+@api_view(['PATCH', 'DELETE'])
 @permission_classes(CAN_POST)
 def social_image_detail(request, pk):
     row = SocialImage.objects.filter(pk=pk).first()
     if not row:
         return _error('Not found', 'ছবিটি পাওয়া যায়নি', 404)
+    if request.method == 'PATCH':  # only what is drawn over the picture
+        clean = sis.clean_banner if row.style == sis.BANNER else sis.clean_overlay
+        row.overlay = clean(request.data.get('overlay'))
+        row.save(update_fields=['overlay', 'updated_at'])
+        return ApiResponse(message='Saved', data=_serialize(row))
     if row.image:
         row.image.delete(save=False)
     row.delete()

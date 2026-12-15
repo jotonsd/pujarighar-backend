@@ -1,18 +1,32 @@
-"""AI pictures for Social Post → AI Media, made with Agnes AI's image API.
+"""AI pictures for Social Post → AI Media, made with Agnes AI.
 
-Only the scene is made by AI. The prompt always forbids text, since image
-models misspell Bengali; the admin's headline, price and logo are drawn over
-the picture in the browser.
+The image model alone only touches up a product photo: it keeps the old
+background and framing. So a picture takes three calls:
+  1. a vision/text model looks at the product and plans a new scene
+     (the admin's own prompt leads),
+  2. the image model cuts the product out of its old background,
+  3. the image model builds the planned scene around the cut-out.
+If 1 or 2 fails, step 3 still runs with a plainer prompt or the original photo.
 
-The call takes 10-60 seconds, so it runs in a background thread and the page
+The prompt always forbids text, since image models misspell Bengali; the
+headline, price and badge are drawn over the picture in the browser.
+
+An offer banner (style BANNER) is different: the model picks the words out of
+the admin's prompt, the image model makes only the background, and the browser
+draws the words in big 3D letters.
+
+This takes 15-60 seconds, so it runs in a background thread and the page
 polls the row's status. Nothing is posted from here: the admin sends a
 finished picture to the normal post form.
 """
 import base64
+import json
 import logging
+import re
 import threading
 import time
 from datetime import timedelta
+from concurrent.futures import ThreadPoolExecutor
 from io import BytesIO
 from uuid import uuid4
 
@@ -22,15 +36,18 @@ from django.db import close_old_connections, connection
 from django.utils import timezone
 from PIL import Image
 
-from api.models import SiteSetting, SocialImage
+from api.models import ProductImage, SiteSetting, SocialImage
 from api.services.social_post_service import to_jpeg
 
 logger = logging.getLogger(__name__)
 
-_URL = 'https://apihub.agnes-ai.com/v1/images/generations'
-_MODEL = 'agnes-image-2.5-flash'
+_API = 'https://apihub.agnes-ai.com/v1'
+_IMAGE_MODEL = 'agnes-image-2.5-flash'
+_TEXT_MODEL = 'agnes-2.5-flash'
+_TEXT_TIMEOUT = (10, 45)
 _TIMEOUT = (10, 150)
 _TRIES = 3
+_BAD_KEY = 'Agnes API কী কাজ করছে না — সেটিংসে কী ঠিক আছে কি না দেখুন'
 _RETRY_WAIT = 8
 _MAX_INPUT_SIDE = 1280
 # A row still GENERATING after this was interrupted (server restart).
@@ -41,12 +58,19 @@ MAX_PER_DAY = 50
 RATIOS = ('1:1', '9:16', '16:9')
 
 CUSTOM = 'CUSTOM'
+BANNER = 'BANNER'
 STYLES = {
     'PUJA_ALTAR': 'on a beautifully decorated Bengali Hindu home puja altar, marigold garlands, lit oil lamps, soft incense smoke, warm golden light',
     'FESTIVAL':   'in a festive Bengali puja celebration setting, deep red and gold colours, marigold flowers and petals, glowing diyas, warm bokeh lights',
     'STUDIO':     'in a clean professional product studio, plain soft cream background, gentle shadow, even lighting',
     'TEMPLE':     'in the courtyard of a traditional Bengali temple at sunrise, soft morning light, peaceful devotional mood',
-    'OFFER':      'as a premium sale poster background, rich deep red and gold, marigold flowers around the edges, dramatic warm light, uncluttered',
+    'IN_USE':     'used in a real puja moment by a Bengali woman in a red-bordered white sari, her hands holding or arranging the product, family home altar behind',
+    'OFFER':      'in a luxurious festive sale poster design: rich deep red and gold background, ornate golden arch and alpona patterns, '
+                  'marigold garlands hanging at the sides, flower petals, glitter and glowing light rays behind the subject',
+    'DRESS_DEITY':   'worn by a beautiful, dignified Hindu deity idol on a decorated altar, the outfit fitted properly on the idol and clearly visible, respectful devotional mood, flowers and warm light',
+    'DRESS_PERSON':  'worn by an adult Bengali fashion model, full outfit clearly visible, modest traditional styling, natural pose, festive puja setting softly blurred behind',
+    'DRESS_DISPLAY': 'shown neatly on display without any person: draped or arranged so that the fabric, border and embroidery are clearly visible, elegant boutique setting, soft light',
+    BANNER:       'bold festive sale banner',
     CUSTOM:       '',
 }
 
@@ -55,55 +79,225 @@ class ImageError(Exception):
     """Shown to the admin as it is."""
 
 
-def build_prompt(row: SocialImage) -> str:
-    parts = []
+_NO_TEXT = 'No text, letters, numbers, logos or watermarks anywhere.'
+
+
+def _fallback_plan(row: SocialImage) -> str:
+    """The scene in plain words, for when the planning model doesn't answer."""
     scene = STYLES[row.style]
-    if row.product_image_id:
-        parts.append('Use the product in the given photo as the main subject. Keep the product exactly the same: '
-                     'same shape, proportions, colour, material and details. Do not add or remove any part of it.')
-        if row.product:
-            parts.append(f'The product is: {row.product.name_en or row.product.name_bn}.')
-        if scene:
-            parts.append(f'Place it {scene}.')
-    elif scene:
-        parts.append(f'A scene {scene}.')
-    if row.prompt:
-        parts.append(f'Instruction from the shop owner (may be in Bengali): {row.prompt}')
-    if row.text_space:
-        parts.append('Keep the top third of the picture calm and empty, with the subject in the lower two thirds.')
-    parts.append('Realistic, high quality product photography. Absolutely no text, letters, numbers, logos or watermarks anywhere.')
-    return ' '.join(parts)
+    what = 'The product' if row.product_image_id else ('A traditional outfit' if row.style.startswith('DRESS_') else 'A scene')
+    return ' '.join(x for x in (
+        f'{what} {scene}.' if scene else '',
+        f'Follow this instruction (may be in Bengali): {row.prompt}' if row.prompt else '',
+    ) if x)
 
 
-def _input_photo(row: SocialImage) -> str:
-    with row.product_image.image.open('rb') as f:
+def _plan_question(row: SocialImage) -> str:
+    scene = STYLES[row.style]
+    product = row.product_image_id
+    return '\n'.join(x for x in (
+        'You are the art director of a Bangladeshi online shop for Hindu puja goods.',
+        'Look at the product in the photo. Ignore its background, hands, text and watermarks.' if product else '',
+        f'Plan a brand-new advertising photograph{" of it" if product else ""}' + (f': {scene}.' if scene else '.'),
+        f'The shop owner asks for this (may be in Bengali). It comes first, also where it differs from the line above; include every thing they mention: "{row.prompt}"' if row.prompt else '',
+        'Write ONE English paragraph of 70-110 words for an image generator. Say: '
+        + ('what the product is and its exact pieces, colours and material; where it stands and how big it is in the frame; a camera angle different from the photo; ' if product else 'the main subject and how big it is in the frame; the camera angle; ')
+        + 'background, props, lighting and mood, all concrete. People only if asked for above; modest traditional clothing.',
+        'It must be a clearly different picture from the given photo.' if product else '',
+        'Leave the top third of the frame calm and empty, with the subject in the lower two thirds.' if row.text_space else '',
+        'No text or logos in the picture. Reply with the paragraph only.',
+    ) if x)
+
+
+def clean_overlay(raw) -> dict:
+    raw = raw if isinstance(raw, dict) else {}
+    return {
+        'headline': str(raw.get('headline') or '').strip()[:80],
+        'sub':      str(raw.get('sub') or '').strip()[:60],
+        'badge':    str(raw.get('badge') or '').strip()[:20],
+        'position': 'bottom' if raw.get('position') == 'bottom' else 'top',
+        'logo':     bool(raw.get('logo')),
+        'website':  bool(raw.get('website')),
+    }
+
+
+_BANNER_WORDS = {'kicker': 30, 'line1': 26, 'line2': 26, 'left': 14, 'big': 10, 'right': 14, 'ribbon': 36}
+_BANGLA_DIGITS = str.maketrans('০১২৩৪৫৬৭৮৯', '0123456789')
+
+
+def clean_banner(raw) -> dict:
+    raw = raw if isinstance(raw, dict) else {}
+    color = str(raw.get('color') or '')
+    return {
+        **{k: str(raw.get(k) or '').strip()[:n] for k, n in _BANNER_WORDS.items()},
+        'color':   color if re.fullmatch(r'#[0-9a-fA-F]{6}', color) else '#C8001B',
+        'brand':   bool(raw.get('brand', True)),
+        'website': bool(raw.get('website', True)),
+    }
+
+
+def _banner_facts(row: SocialImage) -> str:
+    p = row.product
+    if not p:
+        return ''
+    price, before = p.effective_price, p.original_price
+    facts = f'পণ্য: {p.name_bn} | দাম: ৳{price:.0f}'
+    if before > price:
+        facts += f' | আগের দাম: ৳{before:.0f} | ছাড়: {int((before - price) / before * 100)}%'
+    return facts
+
+
+def _banner_design(key: str, row: SocialImage, facts: str) -> tuple[dict, str]:
+    """(the words and colour, an English description of the background)"""
+    source = f'{row.prompt}\n{facts}'
+    question = '\n'.join(x for x in (
+        'তুমি একটি বাংলাদেশি অনলাইন পূজার দোকানের ব্যানার ডিজাইনার। নিচের নির্দেশনা থেকে একটি সেল ব্যানারের লেখাগুলো সাজাও।',
+        f'নির্দেশনা: {row.prompt}' if row.prompt else '',
+        facts,
+        'নিয়ম: তারিখ, ছাড়, দাম, কোড বা শর্ত শুধু ওপরে থাকলে লিখবে, কিছু বানাবে না। সঠিক বাংলা বানান। যে ঘরের তথ্য নেই তা খালি "" রাখবে। একই কথা দুই ঘরে লিখবে না।',
+        'শুধু এই JSON দাও:',
+        '{"kicker": "ওপরের ছোট লেখা, যেমন সময় বা উপলক্ষ (ডিসেম্বর মাসজুড়ে)", "line1": "শিরোনামের প্রথম লাইন, ১-৩ শব্দ (বছরের শেষ)", '
+        '"line2": "শিরোনামের দ্বিতীয় ও মূল লাইন, ১-৩ শব্দ (ধামাকা অফার)", "left": "বড় সংখ্যার বাঁয়ের শব্দ (ফ্ল্যাট / মাত্র)", '
+        '"big": "শুধু সবচেয়ে বড় সংখ্যাটি (25% / ৳99)", "right": "সংখ্যার ডানের শব্দ (ছাড়!)", "ribbon": "নিচের ফিতার লেখা, শুরু/শেষ তারিখ বা শর্ত (১ ডিসেম্বর থেকে শুরু)", '
+        '"color": "ব্যানারের মূল গাঢ় রং #rrggbb; নির্দেশনায় রং বা উৎসব থাকলে সেই অনুযায়ী, নইলে #C8001B", '
+        '"background": "40-60 English words describing only the background art: the same main colour, light rays, themed decorations from the instruction placed near the edges, clean empty centre, no text"}',
+    ) if x)
+    for attempt in range(2):
+        try:
+            found = re.search(r'\{.*\}', _ask(key, question), re.S)
+            raw = json.loads(found.group(0))
+            words = clean_banner({k: v for k, v in raw.items() if k in _BANNER_WORDS or k == 'color'})
+            # Never let a made-up discount, price or date through.
+            known = set(re.findall(r'\d+', source.translate(_BANGLA_DIGITS)))
+            for k in _BANNER_WORDS:
+                if set(re.findall(r'\d+', words[k].translate(_BANGLA_DIGITS))) - known:
+                    words[k] = ''
+            if not words['big']:
+                words['left'] = words['right'] = ''
+            if words['line1'] or words['line2']:
+                return words, str(raw.get('background') or '')[:600]
+        except ImageError:
+            raise
+        except Exception as e:
+            logger.warning(f'AI banner words failed (try {attempt + 1}): {e}')
+    raise ImageError('AI ব্যানারের লেখা সাজাতে পারেনি — নির্দেশনা একটু স্পষ্ট করে আবার চেষ্টা করুন')
+
+
+def _make_banner(row: SocialImage, key: str, facts: str) -> bytes:
+    """Sets row.overlay to the words; returns the background."""
+    words, background = _banner_design(key, row, facts)
+    row.overlay = words
+    prompt = (f'Background art for a bold sale banner, main colour {words["color"]}. {background} Bright radial light rays from the centre, darker edges, '
+              f'confetti, small rings and triangles near the edges, glossy 3D vector style. The centre is empty and clean. {_NO_TEXT}')
+    if not row.product_image_id:
+        return _draw(key, prompt, '2K', row.ratio)
+    return _draw(key, f'{prompt} The product from the given photo stands small at the bottom centre, only in the bottom third of the frame, '
+                      'unchanged, with a soft golden glow behind it. The upper two thirds are empty background.',
+                 '2K', row.ratio, _cut_out(key, _input_photo(row.product_image)))
+
+
+def _input_photo(photo: ProductImage) -> str:
+    with photo.image.open('rb') as f:
         img = Image.open(BytesIO(to_jpeg(f.read())))
         img.thumbnail((_MAX_INPUT_SIDE, _MAX_INPUT_SIDE))
         buf = BytesIO()
         img.save(buf, 'JPEG', quality=90)
-    return 'data:image/jpeg;base64,' + base64.b64encode(buf.getvalue()).decode()
+    return _data_uri(buf.getvalue())
 
 
-def _request(row: SocialImage, key: str) -> bytes:
+def _data_uri(jpeg: bytes) -> str:
+    return 'data:image/jpeg;base64,' + base64.b64encode(jpeg).decode()
+
+
+def _ask(key: str, question: str, photo: str | None = None) -> str:
+    content = [{'type': 'text', 'text': question}]
+    if photo:
+        content.append({'type': 'image_url', 'image_url': {'url': photo}})
+    resp = requests.post(
+        f'{_API}/chat/completions', headers={'Authorization': f'Bearer {key}'}, timeout=_TEXT_TIMEOUT,
+        json={'model': _TEXT_MODEL, 'messages': [{'role': 'user', 'content': content}]},
+    )
+    if resp.status_code in (401, 403):
+        raise ImageError(_BAD_KEY)
+    resp.raise_for_status()
+    return (resp.json()['choices'][0]['message'].get('content') or '').strip()
+
+
+def _draw(key: str, prompt: str, size: str, ratio: str, photo: str | None = None, tries: int = _TRIES) -> bytes:
     extra = {'response_format': 'url'}
-    if row.product_image_id:
-        extra['image'] = [_input_photo(row)]
-    body = {'model': _MODEL, 'prompt': build_prompt(row), 'size': '2K', 'ratio': row.ratio, 'extra_body': extra}
-    for attempt in range(_TRIES):
+    if photo:
+        extra['image'] = [photo]
+    body = {'model': _IMAGE_MODEL, 'prompt': prompt, 'size': size, 'ratio': ratio, 'extra_body': extra}
+    for attempt in range(tries):
         if attempt:
             time.sleep(_RETRY_WAIT * attempt)
-        resp = requests.post(_URL, json=body, headers={'Authorization': f'Bearer {key}'}, timeout=_TIMEOUT)
+        resp = requests.post(f'{_API}/images/generations', json=body, headers={'Authorization': f'Bearer {key}'}, timeout=_TIMEOUT)
         if resp.ok:
-            url = resp.json()['data'][0]['url']
-            photo = requests.get(url, timeout=60)
-            photo.raise_for_status()
-            return photo.content
+            picture = requests.get(resp.json()['data'][0]['url'], timeout=60)
+            picture.raise_for_status()
+            return to_jpeg(picture.content)
         logger.warning(f'Agnes image API {resp.status_code}: {resp.text[:300]}')
         if resp.status_code in (401, 403):
-            raise ImageError('Agnes API কী কাজ করছে না — সেটিংসে কী ঠিক আছে কি না দেখুন')
+            raise ImageError(_BAD_KEY)
         if resp.status_code != 429 and resp.status_code < 500:
             raise ImageError('AI এই নির্দেশনা নেয়নি — লেখা বদলে আবার চেষ্টা করুন')
     raise ImageError('AI সার্ভার এখন ব্যস্ত — একটু পরে আবার চেষ্টা করুন')
+
+
+def _cut_out(key: str, photo: str) -> str:
+    """The product alone on white, so the old background can't carry over."""
+    try:
+        return _data_uri(_draw(
+            key, 'Cut out only the main product for sale and place it on a plain pure white background. Remove everything else: '
+                 'background, floor, mat, other objects, plants, hands, text and watermark. Keep the product itself exactly the same.',
+            '1K', '1:1', photo, tries=2))
+    except Exception as e:
+        logger.warning(f'AI image cut-out failed, using the photo as it is: {e}')
+        return photo
+
+
+def _plan(key: str, row: SocialImage, photo: str | None) -> str:
+    try:
+        return _ask(key, _plan_question(row), photo) or _fallback_plan(row)
+    except Exception as e:
+        logger.warning(f'AI image planning failed, using the plain prompt: {e}')
+        return _fallback_plan(row)
+
+
+def make_picture(row: SocialImage, key: str) -> bytes:
+    if row.style == BANNER:
+        return _make_banner(row, key, _banner_facts(row))
+    if not row.product_image_id:
+        return _draw(key, f'{_plan(key, row, None)}\n\nPhotorealistic commercial photography, rich detail. {_NO_TEXT}', '2K', row.ratio)
+    photo = _input_photo(row.product_image)
+    with ThreadPoolExecutor(2) as pool:  # no database use inside these
+        plan, cut = pool.submit(_plan, key, row, photo), pool.submit(_cut_out, key, photo)
+        plan, cut = plan.result(), cut.result()
+    keep = ('The garment is the item in the given cut-out photo: use exactly that garment, with the same colour, fabric, border, print and embroidery; only how it is worn or displayed changes.'
+            if row.style.startswith('DRESS_') else
+            'The product is the item in the given cut-out photo: keep its design, colours, material and pieces, but show it from the new camera angle, at the new size, lit by the new scene.')
+    return _draw(key, f'{plan}\n\n{keep} Photorealistic commercial photography, rich detail. {_NO_TEXT}', '2K', row.ratio, cut)
+
+
+def suggest_prompts(photo: ProductImage, style: str, key: str) -> list[str]:
+    """Three ready-to-use Bengali prompts for one product."""
+    p = photo.product
+    desc = re.sub(r'\s+', ' ', re.sub(r'<[^>]+>', ' ', p.description_bn or p.description_en or '')).strip()[:300]
+    answer = _ask(key, '\n'.join(x for x in (
+        'তুমি একটি বাংলাদেশি পূজার সামগ্রীর দোকানের বিজ্ঞাপনের আর্ট ডিরেক্টর। ছবির পণ্যটি দেখো।',
+        f'দোকানে পণ্যের নাম: {p.name_bn}' + (f' | বিবরণ: {desc}' if desc else '') + '। নাম ছবির সাথে না মিললে ছবিটিকেই ঠিক ধরবে।',
+        f'ছবির ধরন: {STYLES[style]}' if STYLES.get(style) else '',
+        'এই পণ্যের নতুন বিজ্ঞাপনের ছবির জন্য একে অন্যের থেকে একদম আলাদা ৩টি নির্দেশনা লেখো। প্রতিটি ১–২ বাক্যে, সহজ শুদ্ধ বাংলায়: '
+        'পণ্যটি কোথায় ও কীভাবে থাকবে, চারপাশে কী কী থাকবে, আলো ও আবহ কেমন। যা ক্যামেরায় দেখা যায় শুধু তা-ই লিখবে। '
+        'দাম, অফার, স্লোগান বা ছবিতে কোনো লেখার কথা বলবে না। দেব-দেবী ও পূজার সামগ্রীর সম্মান বজায় রাখবে।',
+        'শুধু JSON দাও: {"ideas": ["...", "...", "..."]}',
+    ) if x), _input_photo(photo))
+    found = re.search(r'\{.*\}', answer, re.S)
+    ideas = json.loads(found.group(0)).get('ideas') if found else None
+    ideas = list(dict.fromkeys(str(i).strip()[:500] for i in ideas or [] if str(i).strip()))[:3]
+    if not ideas:
+        raise ValueError(f'No ideas in the answer: {answer[:200]}')
+    return ideas
 
 
 def generate(pk) -> None:
@@ -112,7 +306,7 @@ def generate(pk) -> None:
         return
     error = ''
     try:
-        data = to_jpeg(_request(row, SiteSetting.get().agnes_api_key))
+        data = make_picture(row, SiteSetting.get().agnes_api_key)
         # Deleted while it was being made: don't leave a file behind.
         if not SocialImage.objects.filter(pk=pk).exists():
             return
@@ -126,7 +320,7 @@ def generate(pk) -> None:
         logger.error(f'AI image {pk} failed: {e}', exc_info=True)
         error = 'ছবি তৈরি করা যায়নি — আবার চেষ্টা করুন'
     SocialImage.objects.filter(pk=pk).update(
-        image=row.image.name or '', error=error, updated_at=timezone.now(),
+        image=row.image.name or '', overlay=row.overlay, error=error, updated_at=timezone.now(),
         status=SocialImage.STATUS_FAILED if error else SocialImage.STATUS_READY,
     )
 

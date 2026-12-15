@@ -77,7 +77,7 @@ from .social_post_views import (
 from .social_plan_views import (
     list_social_plan, create_social_plan, social_plan_detail, write_social_plan, approve_social_plan, clear_social_plan,
 )
-from .social_image_views import list_social_images, generate_social_image, social_image_detail, social_image_file
+from .social_image_views import list_social_images, generate_social_image, suggest_image_prompts, social_image_detail, social_image_file
 from .marketing_export_views import export_product_images_zip
 from .discount_views import list_discounts, create_discount, bulk_create_discount, toggle_discount, update_discount, bulk_update_discount, delete_discount, bulk_delete_discount
 from .review_views import (

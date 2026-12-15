@@ -300,6 +300,7 @@ urlpatterns = [
     path('social-plan/<uuid:pk>/write/',              views.write_social_plan,           name='social-plan-write'),
     path('social-images/',                            views.list_social_images,          name='social-images'),
     path('social-images/generate/',                   views.generate_social_image,       name='social-image-generate'),
+    path('social-images/ideas/',                      views.suggest_image_prompts,       name='social-image-ideas'),
     path('social-images/<uuid:pk>/',                  views.social_image_detail,         name='social-image-detail'),
     path('social-images/<uuid:pk>/file/',             views.social_image_file,           name='social-image-file'),
     path('social-comments/',                          views.list_social_comments,        name='social-comments'),
