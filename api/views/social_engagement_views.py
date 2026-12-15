@@ -194,13 +194,19 @@ def social_ai_caption(request):
         product_ids = [int(x) for x in (d.get('product_ids') or [])][:10]
     except (TypeError, ValueError):
         return _error('Invalid products', 'product_ids must be numbers')
-    instruction = str(d.get('instruction') or '')[:500]
+    instruction = str(d.get('instruction') or '')[:1000]
     draft = str(d.get('draft') or '')
     platforms = [p for p in (d.get('platforms') or []) if p in (ses.FB, ses.IG)] or [ses.FB]
-    if not product_ids and not instruction.strip() and not draft.strip():
+    caption_type = str(d.get('type') or 'AUTO')
+    if caption_type not in ses.CAPTION_TYPES:
+        return _error('Invalid type', 'Unknown post type')
+    if caption_type in ses.CAPTION_NEEDS_NOTE and not instruction.strip():
+        return _error('More detail needed', ses.CAPTION_NEEDS_NOTE[caption_type])
+    # A chosen type (e.g. New Year sale) is enough to write about by itself.
+    if caption_type == 'AUTO' and not product_ids and not instruction.strip() and not draft.strip():
         return _error('Nothing to write about', 'Select a product or write what the post is about')
     try:
-        text = ses.generate_caption(product_ids, instruction, draft, platforms, str(d.get('link') or ''))
+        text = ses.generate_caption(product_ids, instruction, draft, platforms, str(d.get('link') or ''), caption_type)
     except RuntimeError as e:
         return _error('AI unavailable', str(e), 503)
     except Exception as e:
