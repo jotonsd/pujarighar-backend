@@ -533,7 +533,6 @@ def delete_product_image(request, pk, image_id):
             _bump_products_cache_version()
         return ApiResponse(message="Image updated", data=ProductImageSerializer(img, context=_ctx(request)).data)
 
-    img.image.delete(save=False)
     img.delete()
     _bump_products_cache_version()
     return ApiResponse(message="Image deleted")

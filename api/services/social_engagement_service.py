@@ -10,9 +10,11 @@ Meta retired Page "impressions"/"reach" in favour of "views"
 Facebook side uses those. Each metric is fetched on its own, so a renamed
 or not-yet-permitted metric only blanks that one chart.
 """
+import json
 import logging
 import re
 from datetime import datetime, timedelta, timezone as dt_timezone
+from urllib.parse import urlencode
 
 import requests
 from django.core.cache import cache
@@ -178,25 +180,27 @@ _ENGAGEMENT_TTL = 120
 
 
 def _batch_get(ids: list[str], token: str, fields: str) -> dict:
-    """GET ?ids=a,b,c — but Meta fails the whole batch if any one id is gone
-    (e.g. a deleted post behind an old ad), so then fetch them one by one
-    and skip the missing ones."""
-    try:
-        return _get('', token, ids=','.join(ids), fields=fields)
-    except MetaError:
-        out = {}
-        for i in ids[:20]:
-            try:
-                out[i] = _get(i, token, fields=fields)
-            except MetaError:
-                continue
-        return out
+    """Read many objects in one call with Graph's batch requests (the older
+    ?ids=a,b,c form was removed by Meta). Each id answers for itself, so one
+    that is gone, e.g. a deleted post behind an old ad, is just left out."""
+    query = urlencode({'fields': fields})
+    out = {}
+    for start in range(0, len(ids), 50):  # Meta's limit per batch
+        chunk = ids[start:start + 50]
+        answers = _post('', token, {
+            'batch': json.dumps([{'method': 'GET', 'relative_url': f'{i}?{query}'} for i in chunk]),
+            'include_headers': 'false',
+        })
+        for i, answer in zip(chunk, answers):
+            if answer and answer.get('code') == 200:  # null = timed out on Meta's side
+                out[i] = json.loads(answer['body'])
+    return out
 
 
 def get_engagement(fb_ids: list[str], ig_ids: list[str]) -> dict:
     """Reaction counts by type plus comment/share counts for Facebook posts,
     and like/comment counts for Instagram media — one Graph call per platform
-    (the ids= batch form). Keyed by the Meta id. Cached for 2 minutes."""
+    (a batch request). Keyed by the Meta id. Cached for 2 minutes."""
     page_id, token = _credentials()
     out: dict = {'facebook': {}, 'instagram': {}}
     fb_ids = [i for i in dict.fromkeys(fb_ids) if valid_comment_id(i)][:50]

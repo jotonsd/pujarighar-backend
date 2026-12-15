@@ -20,7 +20,6 @@ polls the row's status. Nothing is posted from here: the admin sends a
 finished picture to the normal post form.
 """
 import base64
-import json
 import logging
 import re
 import threading
@@ -154,18 +153,22 @@ def _banner_design(key: str, row: SocialImage, facts: str) -> tuple[dict, str]:
         'তুমি একটি বাংলাদেশি অনলাইন পূজার দোকানের ব্যানার ডিজাইনার। নিচের নির্দেশনা থেকে একটি সেল ব্যানারের লেখাগুলো সাজাও।',
         f'নির্দেশনা: {row.prompt}' if row.prompt else '',
         facts,
-        'নিয়ম: তারিখ, ছাড়, দাম, কোড বা শর্ত শুধু ওপরে থাকলে লিখবে, কিছু বানাবে না। সঠিক বাংলা বানান। যে ঘরের তথ্য নেই তা খালি "" রাখবে। একই কথা দুই ঘরে লিখবে না।',
-        'শুধু এই JSON দাও:',
-        '{"kicker": "ওপরের ছোট লেখা, যেমন সময় বা উপলক্ষ (ডিসেম্বর মাসজুড়ে)", "line1": "শিরোনামের প্রথম লাইন, ১-৩ শব্দ (বছরের শেষ)", '
-        '"line2": "শিরোনামের দ্বিতীয় ও মূল লাইন, ১-৩ শব্দ (ধামাকা অফার)", "left": "বড় সংখ্যার বাঁয়ের শব্দ (ফ্ল্যাট / মাত্র)", '
-        '"big": "শুধু সবচেয়ে বড় সংখ্যাটি (25% / ৳99)", "right": "সংখ্যার ডানের শব্দ (ছাড়!)", "ribbon": "নিচের ফিতার লেখা, শুরু/শেষ তারিখ বা শর্ত (১ ডিসেম্বর থেকে শুরু)", '
-        '"color": "ব্যানারের মূল গাঢ় রং #rrggbb; নির্দেশনায় রং বা উৎসব থাকলে সেই অনুযায়ী, নইলে #C8001B", '
-        '"background": "40-60 English words describing only the background art: the same main colour, light rays, themed decorations from the instruction placed near the edges, clean empty centre, no text"}',
+        'নিয়ম: তারিখ, ছাড়, দাম, কোড বা শর্ত শুধু ওপরে থাকলে লিখবে, কিছু বানাবে না। সঠিক বাংলা বানান। যে লাইনের তথ্য নেই সেখানে key-এর পরে কিছু লিখবে না। একই কথা দুই লাইনে লিখবে না। বন্ধনীর ভেতরের লেখা শুধু উদাহরণ।',
+        'ঠিক এই ৯টি লাইন দাও, প্রতিটি "key: লেখা" আকারে, আর কিছু নয়:',
+        'kicker: ওপরের ছোট লেখা, যেমন সময় বা উপলক্ষ (ডিসেম্বর মাসজুড়ে)',
+        'line1: শিরোনামের প্রথম লাইন, ১-৩ শব্দ (বছরের শেষ)',
+        'line2: শিরোনামের দ্বিতীয় ও মূল লাইন, ১-৩ শব্দ (ধামাকা অফার)',
+        'left: বড় সংখ্যার বাঁয়ের শব্দ (ফ্ল্যাট / মাত্র)',
+        'big: শুধু সবচেয়ে বড় সংখ্যাটি (25% / ৳99)',
+        'right: সংখ্যার ডানের শব্দ (ছাড়!)',
+        'ribbon: নিচের ফিতার লেখা, শুরু/শেষ তারিখ বা শর্ত (১ ডিসেম্বর থেকে শুরু)',
+        'color: ব্যানারের মূল গাঢ় রং #rrggbb; নির্দেশনায় রং বা উৎসব থাকলে সেই অনুযায়ী, নইলে #C8001B',
+        'background: 40-60 English words, only the background art: the same main colour, light rays, themed decorations from the instruction placed near the edges, clean empty centre, no text',
     ) if x)
     for attempt in range(2):
         try:
-            found = re.search(r'\{.*\}', _ask(key, question), re.S)
-            raw = json.loads(found.group(0))
+            answer = _ask(key, question)
+            raw = {k: v.strip(' *"“”').strip() for k, v in re.findall(r'^\W*(\w+)\W*?:[ \t]*(.*)$', answer, re.M)}
             words = clean_banner({k: v for k, v in raw.items() if k in _BANNER_WORDS or k == 'color'})
             # Never let a made-up discount, price or date through.
             known = set(re.findall(r'\d+', source.translate(_BANGLA_DIGITS)))
@@ -279,25 +282,53 @@ def make_picture(row: SocialImage, key: str) -> bytes:
     return _draw(key, f'{plan}\n\n{keep} Photorealistic commercial photography, rich detail. {_NO_TEXT}', '2K', row.ratio, cut)
 
 
+def _ask_gemini(question: str, jpeg: bytes) -> str:
+    """Gemini writes much better Bengali than Agnes; '' when it isn't set up or fails."""
+    s = SiteSetting.get()
+    if not s.gemini_api_key:
+        return ''
+    try:
+        from google import genai
+        from google.genai import types
+        client = genai.Client(api_key=s.gemini_api_key, http_options=types.HttpOptions(timeout=30000))
+        answer = client.models.generate_content(
+            model=s.gemini_model or 'gemini-3.1-flash-lite',
+            contents=[types.Content(role='user', parts=[
+                types.Part(text=question), types.Part.from_bytes(data=jpeg, mime_type='image/jpeg')])],
+        )
+        return (answer.text or '').strip()
+    except Exception as e:
+        logger.warning(f'Gemini image ideas failed, trying Agnes: {e}')
+        return ''
+
+
 def suggest_prompts(photo: ProductImage, style: str, key: str) -> list[str]:
     """Three ready-to-use Bengali prompts for one product."""
     p = photo.product
     desc = re.sub(r'\s+', ' ', re.sub(r'<[^>]+>', ' ', p.description_bn or p.description_en or '')).strip()[:300]
-    answer = _ask(key, '\n'.join(x for x in (
+    question = '\n'.join(x for x in (
         'তুমি একটি বাংলাদেশি পূজার সামগ্রীর দোকানের বিজ্ঞাপনের আর্ট ডিরেক্টর। ছবির পণ্যটি দেখো।',
         f'দোকানে পণ্যের নাম: {p.name_bn}' + (f' | বিবরণ: {desc}' if desc else '') + '। নাম ছবির সাথে না মিললে ছবিটিকেই ঠিক ধরবে।',
         f'ছবির ধরন: {STYLES[style]}' if STYLES.get(style) else '',
-        'এই পণ্যের নতুন বিজ্ঞাপনের ছবির জন্য একে অন্যের থেকে একদম আলাদা ৩টি নির্দেশনা লেখো। প্রতিটি ১–২ বাক্যে, সহজ শুদ্ধ বাংলায়: '
+        'এই পণ্যের নতুন বিজ্ঞাপনের ছবির জন্য একে অন্যের থেকে একদম আলাদা ৩টি নির্দেশনা লেখো। প্রতিটি ১–২ বাক্যে, সহজ, প্রচলিত ও শুদ্ধ বাংলায়: '
         'পণ্যটি কোথায় ও কীভাবে থাকবে, চারপাশে কী কী থাকবে, আলো ও আবহ কেমন। যা ক্যামেরায় দেখা যায় শুধু তা-ই লিখবে। '
         'দাম, অফার, স্লোগান বা ছবিতে কোনো লেখার কথা বলবে না। দেব-দেবী ও পূজার সামগ্রীর সম্মান বজায় রাখবে।',
-        'শুধু JSON দাও: {"ideas": ["...", "...", "..."]}',
-    ) if x), _input_photo(photo))
-    found = re.search(r'\{.*\}', answer, re.S)
-    ideas = json.loads(found.group(0)).get('ideas') if found else None
-    ideas = list(dict.fromkeys(str(i).strip()[:500] for i in ideas or [] if str(i).strip()))[:3]
-    if not ideas:
-        raise ValueError(f'No ideas in the answer: {answer[:200]}')
-    return ideas
+        'ঠিক ৩টি লাইন দাও, প্রতিটি লাইনে একটি করে নির্দেশনা, শুরুতে "1.", "2.", "3."। আর কিছু লিখবে না।',
+    ) if x)
+    picture = _input_photo(photo)
+    for attempt in range(2):
+        try:
+            answer = (attempt == 0 and _ask_gemini(question, base64.b64decode(picture.split(',', 1)[1]))) or _ask(key, question, picture)
+        except requests.RequestException:
+            if attempt:
+                raise
+            continue
+        found = re.findall(r'^\W*[1-3১-৩]\s*[.)।:]\s*(.+)$', answer, re.M)
+        ideas = list(dict.fromkeys(x.strip(' *"“”')[:500] for x in found if len(x) > 15))[:3]
+        if ideas:
+            return ideas
+        logger.warning(f'AI image ideas unreadable (try {attempt + 1}): {answer[:200]}')
+    raise ImageError('AI পরামর্শ দিতে পারেনি — আবার চেষ্টা করুন')
 
 
 def generate(pk) -> None:
