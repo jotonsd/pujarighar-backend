@@ -10,7 +10,7 @@ from rest_framework.permissions import IsAuthenticated
 from api.models import ProductImage, SiteSetting, SocialImage
 from api.permissions import has_permission
 from api.services import social_image_service as sis
-from api.services.social_poster_service import TEXT_SIZES
+from api.services.social_poster_service import TEXT_SIZES, clean_words, words_of
 from api.utils.pagination import paginate_queryset
 from api.utils.response import ApiResponse
 from api.views.social_post_views import _abs, _error
@@ -26,8 +26,8 @@ def _serialize(r: SocialImage) -> dict:
         'prompt':           r.prompt,
         'style':            r.style,
         'ratio':            r.ratio,
-        # A poster already has its words in it: nothing to draw over it.
-        'overlay':          sis.clean_overlay({} if r.style == sis.POSTER else r.overlay),
+        'words':            words_of(r),
+        'overlay':          sis.clean_overlay({} if r.style == sis.POSTER or r.overlay.get('layers') else r.overlay),
         'text_size':        r.overlay.get('text_size') or 'M',  # posters only
         'banner':           sis.clean_banner(r.overlay) if r.style == sis.BANNER else None,
         'product':          {'id': r.product.id, 'name_bn': r.product.name_bn, 'name_en': r.product.name_en} if r.product else None,
@@ -85,7 +85,7 @@ def generate_social_image(request):
         return _error('Write a prompt', 'কী ছবি চান লিখুন, অথবা একটি পণ্য ও ধরন বেছে নিন')
     if SocialImage.objects.filter(created_at__date=timezone.localdate()).count() >= sis.MAX_PER_DAY:
         return _error('Daily limit', f'আজকের সীমা ({sis.MAX_PER_DAY}টি ছবি) শেষ — কাল আবার চেষ্টা করুন', 429)
-    # A poster's words are part of the picture.
+    # A poster's words come from its own brief.
     overlay = sis.clean_overlay({} if style == sis.POSTER else d.get('overlay'))
     size = d.get('text_size') if d.get('text_size') in list(TEXT_SIZES) else 'M'
     row = SocialImage.objects.create(
@@ -125,10 +125,13 @@ def social_image_detail(request, pk):
     if not row:
         return _error('Not found', 'ছবিটি পাওয়া যায়নি', 404)
     if request.method == 'PATCH':  # only what is drawn over the picture
-        if row.style == sis.POSTER:
-            return _error('Nothing to edit', 'পোস্টারের লেখা ছবিরই অংশ — বদলাতে নতুন করে বানান')
-        clean = sis.clean_banner if row.style == sis.BANNER else sis.clean_overlay
-        row.overlay = clean(request.data.get('overlay'))
+        if words_of(row):
+            row.overlay = {**{k: row.overlay[k] for k in ('look', 'text_size') if k in row.overlay}, **clean_words(request.data.get('overlay'))}
+        elif row.style == sis.POSTER:
+            return _error('Nothing to edit', 'এই পোস্টারের লেখা ছবিরই অংশ — বদলাতে নতুন করে বানান')
+        else:
+            clean = sis.clean_banner if row.style == sis.BANNER else sis.clean_overlay
+            row.overlay = clean(request.data.get('overlay'))
         row.save(update_fields=['overlay', 'updated_at'])
         return ApiResponse(message='Saved', data=_serialize(row))
     if row.image:

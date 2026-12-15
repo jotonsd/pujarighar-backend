@@ -57,18 +57,18 @@ RATIOS = ('1:1', '9:16', '16:9')
 
 CUSTOM = 'CUSTOM'
 BANNER = 'BANNER'  # made before POSTER; its words are still drawn in the browser
-POSTER = 'POSTER'  # finished by the AI, words included (social_poster_service)
+POSTER = 'POSTER'  # planned as an advert, with words over it (social_poster_service)
 STYLES = {
     'PUJA_ALTAR': 'on a beautifully decorated Bengali Hindu home puja altar, marigold garlands, lit oil lamps, soft incense smoke, warm golden light',
     'FESTIVAL':   'in a festive Bengali puja celebration setting, deep red and gold colours, marigold flowers and petals, glowing diyas, warm bokeh lights',
-    'STUDIO':     'in a clean professional product studio, plain soft cream background, gentle shadow, even lighting',
+    'STUDIO':     'in a clean professional product studio, soft cream backdrop with a carved temple arch and faint alpona relief, one brass lamp and a few flowers at the side, gentle shadow, even lighting',
     'TEMPLE':     'in the courtyard of a traditional Bengali temple at sunrise, soft morning light, peaceful devotional mood',
     'IN_USE':     'used in a real puja moment by a Bengali woman in a red-bordered white sari, her hands holding or arranging the product, family home altar behind',
     'OFFER':      'in a luxurious festive sale poster design: rich deep red and gold background, ornate golden arch and alpona patterns, '
                   'marigold garlands hanging at the sides, flower petals, glitter and glowing light rays behind the subject',
     'DRESS_DEITY':   'worn by a beautiful, dignified Hindu deity idol on a decorated altar, the outfit fitted properly on the idol and clearly visible, respectful devotional mood, flowers and warm light',
     'DRESS_PERSON':  'worn by an adult Bengali fashion model, full outfit clearly visible, modest traditional styling, natural pose, festive puja setting softly blurred behind',
-    'DRESS_DISPLAY': 'shown neatly on display without any person: draped or arranged so that the fabric, border and embroidery are clearly visible, elegant boutique setting, soft light',
+    'DRESS_DISPLAY': 'shown neatly on display without any person: draped or arranged so that the fabric, border and embroidery are clearly visible, elegant setting with a carved temple arch and flower garlands behind, soft light',
     POSTER:       '',
     CUSTOM:       '',
 }
@@ -79,6 +79,13 @@ class ImageError(Exception):
 
 
 _NO_TEXT = 'No text, letters, numbers, logos or watermarks anywhere.'
+# The shop owner wants this in every picture, whatever its style.
+DECOR = (
+    'The background always has Hindu puja decor, real and tasteful: choose what fits this product and scene from a carved temple arch or pillars, '
+    'a home altar, brass lamps and bells, flower garlands, alpona patterns, a conch, a kalash with mango leaves, lotus or bel leaves. '
+    'It stays behind and beside the product and never hides it or competes with it. '
+    'No deity figure unless one is asked for or belongs to the product.'
+)
 
 
 def _fallback_plan(row: SocialImage) -> str:
@@ -103,6 +110,7 @@ def _plan_question(row: SocialImage, count: int = 1) -> str:
         'Write ONE English paragraph of 70-110 words for an image generator. Say: '
         + ('what the product is and its exact pieces, colours and material; where it stands and how big it is in the frame; a camera angle different from the photo; ' if product else 'the main subject and how big it is in the frame; the camera angle; ')
         + 'background, props, lighting and mood, all concrete. People only if asked for above; modest traditional clothing.',
+        DECOR,
         'It must be a clearly different picture from the given photo.' if product else '',
         'Leave the top third of the frame calm and empty, with the subject in the lower two thirds.' if row.text_space else '',
         'No text or logos in the picture. Reply with the paragraph only.',
@@ -297,7 +305,7 @@ def make_picture(row: SocialImage, key: str) -> bytes:
         from api.services.social_poster_service import make_poster  # it uses this module
         return make_poster(row, key)
     inputs = [input_photo(x) for x in photos_of(row)]
-    finish = f'Photorealistic commercial photography, rich detail. {_NO_TEXT}'
+    finish = f'{DECOR} Photorealistic commercial photography, rich detail. {_NO_TEXT}'
     if not inputs:
         return draw(key, f'{_plan(key, row, None)}\n\n{finish}', '2K', row.ratio)
     with ThreadPoolExecutor(5) as pool:  # no database use inside these
@@ -348,7 +356,7 @@ def suggest_prompts(photos: list[ProductImage], style: str, key: str) -> list[st
         'এই পণ্যের ব্র্যান্ডিংয়ের জন্য ৩টি একদম আলাদা আইডিয়া দাও: একটি দামি ও পরিপাটি স্টুডিও ধাঁচের, একটি বাস্তব ঘরোয়া বা পূজার মুহূর্তের, একটি চোখ আটকে যাওয়ার মতো সাহসী ও সৃজনশীল। '
         'প্রতিটি ২ বাক্যে: কী দৃশ্য ও মূল ভাবনা, পটভূমির রং যা পণ্যের রংকে ফুটিয়ে তোলে, আলো ও ক্যামেরা কোন দিক থেকে।'
         + (' শেষে একটি ছোট শিরোনাম যোগ করো এভাবে: শিরোনাম: "..." (২-৪টি সহজ শব্দ)।' if style == POSTER else ' ছবিতে কোনো লেখার কথা বলবে না।'),
-        'সহজ, শুদ্ধ ও স্বাভাবিক বাংলা। সব আইডিয়ায় প্রদীপ, গাঁদা ফুল আর ধোঁয়া দেবে না। দাম বা ছাড় বানাবে না। দেব-দেবী ও পূজার সামগ্রীর সম্মান রাখবে।',
+        'সহজ, শুদ্ধ ও স্বাভাবিক বাংলা। প্রতিটি আইডিয়ার পটভূমিতে পূজার সাজ থাকবে, কিন্তু একেকটিতে একেক রকম (যেমন মন্দিরের খিলান, আলপনা, পিতলের ঘণ্টা ও প্রদীপ, ফুলের মালা, মঙ্গলঘট, পদ্ম); তিনটিতেই একই জিনিস দেবে না। দাম বা ছাড় বানাবে না। দেব-দেবী ও পূজার সামগ্রীর সম্মান রাখবে।',
         'ঠিক ৩টি লাইন দাও, প্রতিটি লাইনে একটি আইডিয়া, শুরুতে "1.", "2.", "3."। আর কিছু লিখবে না।',
     ) if x)
     picture = sheet([input_photo(x) for x in photos])

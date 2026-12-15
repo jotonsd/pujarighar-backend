@@ -95,6 +95,36 @@ def delete_social_comment(request, platform, comment_id):
     return ApiResponse(message='Deleted', data={'id': comment_id})
 
 
+@api_view(['GET'])
+@permission_classes([IsAuthenticated, has_permission('social_posts', 'view')])
+def social_post_comments(request, platform, post_id):
+    if bad := _comment_target(platform, post_id):
+        return bad
+    data, err = _meta(ses.post_comments, platform, post_id)
+    return err or ApiResponse(message='Comments', data=data)
+
+
+@api_view(['POST'])
+@permission_classes([IsAuthenticated, has_permission('social_posts', 'create')])
+def suggest_comment_replies(request):
+    d = request.data
+    platform, post_id = str(d.get('platform') or ''), str(d.get('post_id') or '')
+    if bad := _comment_target(platform, post_id):
+        return bad
+    comment = str(d.get('comment') or '').strip()[:2000]
+    if not comment:
+        return _error('Empty comment', 'এই কমেন্টে কোনো লেখা নেই')
+    thread = [str(x)[:500] for x in (d.get('thread') if isinstance(d.get('thread'), list) else [])][-6:]
+    try:
+        replies = ses.suggest_replies(platform, post_id, comment, str(d.get('post_text') or ''), thread)
+    except RuntimeError as e:
+        return _error('AI unavailable', str(e), 503)
+    except Exception as e:
+        logger.warning(f'AI comment replies failed: {e}')
+        return _error('AI unavailable', 'AI উত্তর দেয়নি — একটু পরে আবার চেষ্টা করুন', 503)
+    return ApiResponse(message='Replies', data={'replies': replies})
+
+
 # ── Post engagement (reactions by type, comments, shares) ───────────────────────
 
 @api_view(['GET'])
