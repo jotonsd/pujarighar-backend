@@ -1800,6 +1800,34 @@ class SocialTemplate(BaseModel):
         return f'{self.kind}: {self.name}'
 
 
+class SocialImage(BaseModel):
+    """A picture made by AI on Social Post → AI Media. Made in a background
+    thread (api.services.social_image_service), so the page polls `status`.
+    The picture itself never carries text: headline, price and logo are drawn
+    over it in the browser, because image models misspell Bengali."""
+    STATUS_GENERATING = 'GENERATING'
+    STATUS_READY      = 'READY'
+    STATUS_FAILED     = 'FAILED'
+    STATUS_CHOICES = [(STATUS_GENERATING, 'Generating'), (STATUS_READY, 'Ready'), (STATUS_FAILED, 'Failed')]
+
+    prompt        = models.TextField(blank=True)
+    style         = models.CharField(max_length=20)
+    ratio         = models.CharField(max_length=5, default='1:1')
+    text_space    = models.BooleanField(default=True)
+    product       = models.ForeignKey(Product, on_delete=models.SET_NULL, null=True, blank=True, related_name='+')
+    product_image = models.ForeignKey(ProductImage, on_delete=models.SET_NULL, null=True, blank=True, related_name='+')
+    image         = models.ImageField(upload_to='social_ai/', blank=True)
+    status        = models.CharField(max_length=10, choices=STATUS_CHOICES, default=STATUS_GENERATING)
+    error         = models.CharField(max_length=300, blank=True, default='')
+    created_by    = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, related_name='+')
+
+    class Meta:
+        ordering = ['-created_at']
+
+    def __str__(self):
+        return f'{self.style} {self.status}: {self.prompt[:40]}'
+
+
 class Review(BaseModel):
     product     = models.ForeignKey(Product, on_delete=models.CASCADE, related_name='reviews')
     order       = models.ForeignKey(SalesOrder, on_delete=models.SET_NULL, null=True, related_name='reviews')
@@ -1911,6 +1939,8 @@ class SiteSetting(models.Model):
     # can't create ads.
     meta_ad_account_id = models.CharField(max_length=64, blank=True, default='')
     meta_ads_access_token = models.CharField(max_length=1024, blank=True, default='')
+    # AI picture generation for Social Post → AI Media (see social_image_service).
+    agnes_api_key = models.CharField(max_length=255, blank=True, default='')
 
     class Meta:
         verbose_name = 'Site Setting'

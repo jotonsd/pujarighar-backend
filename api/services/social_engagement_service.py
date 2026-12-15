@@ -412,6 +412,42 @@ def _ensure_cta(text: str) -> str:
     return f'{body}\n\n{CTA_LINES}' + (f'\n\n{tags}' if tags else '')
 
 
+_DIGITS = str.maketrans('০১২৩৪৫৬৭৮৯', '0123456789')
+_LENGTH = re.compile(r'(\d{2,4})\s*(?:টি\s*|টা\s*)?(?:characters?|chars?|অক্ষর|ক্যারেক্টার|ক্যারেকটার)', re.I)
+
+
+def _asked_length(instruction: str) -> int | None:
+    """A length written in the admin's own words ("max character 250",
+    "সর্বোচ্চ ২৫০ অক্ষর"), for the text above the website lines and hashtags.
+    The last one wins: an instruction given while rewriting comes after the plan's."""
+    text = instruction.translate(_DIGITS)
+    found = [(m.end(), int(m.group(1))) for m in _LENGTH.finditer(text)]
+    # The number may also come after the word.
+    found += [(m.end(), int(m.group(1))) for m in
+              re.finditer(r'(?:characters?|chars?|অক্ষর|ক্যারেক্টার|ক্যারেকটার)\s*(?:limit|max|maximum|হবে|সর্বোচ্চ)?\s*[:=]?\s*(\d{2,4})\b', text, re.I)]
+    return min(max(max(found)[1], 60), 1200) if found else None
+
+
+def _main_text(text: str) -> tuple[str, str]:
+    """(the post itself, the closing website / app lines and hashtags)"""
+    lines = text.rstrip().split('\n')
+    i = len(lines)
+    while i > 0:
+        line = lines[i - 1].strip()
+        if line and not line.startswith('#') and SITE_URL not in line and APP_URL not in line:
+            break
+        i -= 1
+    return '\n'.join(lines[:i]).strip(), '\n'.join(lines[i:]).strip()
+
+
+def _cut(text: str, limit: int) -> str:
+    """Shorten at the end of a sentence or line, never in the middle of one."""
+    if len(text) <= limit:
+        return text
+    ends = [m.end() for m in re.finditer(r'[।!?]|\n', text[:limit])]
+    return text[:ends[-1]].rstrip() if ends and ends[-1] >= limit * 0.4 else text
+
+
 # What kind of post the AI writes. Keys match CAPTION_TYPES in SocialPostComposer.tsx.
 CAPTION_TYPES = {
     'AUTO': 'পণ্য, নির্দেশনা ও আজকের তারিখ দেখে সবচেয়ে মানানসই ধরনটি নিজে বেছে নাও (যেমন সেল, উৎসব, নতুন পণ্য বা সাধারণ পরিচিতি)। '
@@ -466,6 +502,7 @@ def generate_caption(product_ids: list[int], instruction: str, draft: str, platf
 
     products = _product_lines(product_ids)
     instagram = IG in platforms
+    limit = _asked_length(instruction)
     prompt = '\n'.join(x for x in [
         'তুমি "পূজারিঘর" (PujariGhar) নামের একটি বাংলাদেশি অনলাইন পূজার সামগ্রীর দোকানের সোশ্যাল মিডিয়া কপিরাইটার।',
         'একটি ফেসবুক' + (' ও ইনস্টাগ্রাম' if instagram else '') + ' পোস্টের লেখা লেখো।',
@@ -483,7 +520,8 @@ def generate_caption(product_ids: list[int], instruction: str, draft: str, platf
         f'- হ্যাশট্যাগের ঠিক আগে হুবহু এই দুই লাইন রাখো (ডোমেইন বদলাবে না, https:// বা www যোগ করবে না):\n{CTA_LINES}',
         f'- একদম শেষে ৬–১২টি প্রাসঙ্গিক হ্যাশট্যাগ (বাংলা ও ইংরেজি মিলিয়ে), #pujarighar অবশ্যই থাকবে{"; মোট ৩০টির বেশি নয়" if instagram else ""}।',
         f'- ওপরের {SITE_URL} ও {APP_URL} ছাড়া আর কোনো লিংক লিখবে না (পণ্যের লিংক আলাদা যোগ হবে)। শুধু পোস্টের লেখাটুকু দাও — কোনো ব্যাখ্যা, শিরোনাম বা উদ্ধৃতিচিহ্ন নয়।',
-        '- মোট ১২০০ অক্ষরের মধ্যে।',
+        (f'- সবচেয়ে জরুরি: ওয়েবসাইট/অ্যাপের দুই লাইন ও হ্যাশট্যাগ বাদে মূল লেখা স্পেসসহ সর্বোচ্চ {limit} অক্ষর। '
+         'এর জন্য ওপরের লাইনসংখ্যা মানতে হবে না; শুধু সবচেয়ে দরকারি কথাগুলো রাখো।') if limit else '- মোট ১২০০ অক্ষরের মধ্যে।',
         ('পণ্য:\n' + '\n'.join(f'{i + 1}. {line}' for i, line in enumerate(products))) if products else '',
         f'অতিরিক্ত নির্দেশনা: {instruction.strip()}' if instruction.strip() else '',
         ('এই শুরুর লাইনগুলো আগে ব্যবহার হয়েছে, এগুলোর থেকে আলাদা ভাবনা ও শুরু দিয়ে লেখো:\n' + '\n'.join(f'- {a}' for a in avoid)) if avoid else '',
@@ -491,15 +529,30 @@ def generate_caption(product_ids: list[int], instruction: str, draft: str, platf
     ] if x)
 
     client = genai.Client(api_key=s.gemini_api_key, http_options=types.HttpOptions(timeout=30000))
-    response = client.models.generate_content(
-        model=s.gemini_model or 'gemini-3.1-flash-lite',
-        contents=[types.Content(role='user', parts=[types.Part(text=prompt)])],
-    )
-    text = (response.text or '').strip().strip('"').strip()
-    # Models sometimes wrap the answer in a code fence.
-    text = re.sub(r'^```[a-z]*\n?|\n?```$', '', text).strip()
-    # Facebook shows **bold** as literal asterisks.
-    text = re.sub(r'\*\*(.+?)\*\*', r'\1', text)
+    def ask(question: str) -> str:
+        response = client.models.generate_content(
+            model=s.gemini_model or 'gemini-3.1-flash-lite',
+            contents=[types.Content(role='user', parts=[types.Part(text=question)])],
+        )
+        answer = (response.text or '').strip().strip('"').strip()
+        # Models sometimes wrap the answer in a code fence.
+        answer = re.sub(r'^```[a-z]*\n?|\n?```$', '', answer).strip()
+        # Facebook shows **bold** as literal asterisks.
+        return re.sub(r'\*\*(.+?)\*\*', r'\1', answer)
+
+    text = ask(prompt)
     if not text:
         raise RuntimeError('Gemini returned an empty answer — try again.')
+    if limit:
+        # Models can't count characters, so check it here and ask once more.
+        main, closing = _main_text(text)
+        if len(main) > limit:
+            try:
+                shorter = _main_text(ask(
+                    f'নিচের লেখাটি {len(main)} অক্ষর। অর্থ, দাম ও ভাব ঠিক রেখে ছোট করে স্পেসসহ সর্বোচ্চ {int(limit * 0.85)} অক্ষরে লেখো। '
+                    f'নতুন তথ্য, লিংক বা হ্যাশট্যাগ যোগ করবে না। শুধু লেখাটুকু দাও।\n\n{main}'))[0]
+                main = shorter if shorter and len(shorter) < len(main) else main
+            except Exception as e:
+                logger.warning(f'Caption shortening failed: {e}')
+        text = f'{_cut(main, limit)}\n\n{closing}'.strip()
     return _ensure_cta(text)

@@ -15,7 +15,8 @@ TEXT_FIELDS        = ['invoice_page_size', 'company_name_bn', 'company_name_en',
                       'whatsapp_phone_number_id', 'whatsapp_business_account_id',
                       'whatsapp_access_token', 'whatsapp_app_secret', 'whatsapp_verify_token',
                       'facebook_page_id', 'facebook_page_access_token',
-                      'meta_ad_account_id', 'meta_ads_access_token']
+                      'meta_ad_account_id', 'meta_ads_access_token',
+                      'agnes_api_key']
 INT_FIELDS         = ['email_port']
 BOOL_FIELDS        = ['email_use_tls', 'ai_ordering_enabled', 'whatsapp_enabled',
                       'google_login_enabled', 'facebook_login_enabled']
@@ -80,6 +81,7 @@ def _serialize(s: SiteSetting, request=None) -> dict:
             'has_facebook_page_access_token': bool(s.facebook_page_access_token),
             'meta_ad_account_id':             s.meta_ad_account_id,
             'has_meta_ads_access_token':      bool(s.meta_ads_access_token),
+            'has_agnes_api_key':              bool(s.agnes_api_key),
         })
 
     return data
@@ -102,7 +104,7 @@ def update_site_settings(request):
                 continue
             if field in ('email_host_password', 'telegram_bot_token', 'gemini_api_key',
                           'whatsapp_access_token', 'whatsapp_app_secret',
-                          'facebook_page_access_token', 'meta_ads_access_token') and not request.data[field]:
+                          'facebook_page_access_token', 'meta_ads_access_token', 'agnes_api_key') and not request.data[field]:
                 continue  # blank means "keep the currently stored secret"
             setattr(s, field, request.data[field])
             updated.append(field)
