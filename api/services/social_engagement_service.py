@@ -512,8 +512,8 @@ CAPTION_TYPES = {
     'FLASH_SALE': 'ফ্ল্যাশ সেল: ছোট, দ্রুত ও জরুরি ভাব; প্রথম লাইনেই "ফ্ল্যাশ সেল" থাকবে, এখনই অর্ডার করার তাগিদ দাও।',
     'DHAMAKA': 'ধামাকা অফার: খুব উচ্ছ্বসিত, জমজমাট ভাব; প্রথম লাইনেই "ধামাকা অফার" থাকবে, অফারটিই বড় আকর্ষণ হিসেবে দেখাও। ভক্তিমূলক পণ্যের সম্মান বজায় রাখবে।',
     'MONTH_END': 'মাস শেষের সেল: চলতি মাসের নাম উল্লেখ করে মাস শেষের অফার হিসেবে লেখো, মাস শেষ হওয়ার আগে অর্ডারের আহ্বান দাও।',
-    'YEAR_END': 'বছর শেষের সেল: বিদায়ী বছরের কৃতজ্ঞতা ও বছর শেষের অফারের আমেজে লেখো।',
-    'NEW_YEAR': 'নতুন বছরের প্রথম সেল: নতুন বছরের শুভেচ্ছা দিয়ে শুরু, বছরের প্রথম অফার হিসেবে লেখো। সাল লিখলে আজকের তারিখ থেকে ঠিক সালটি লিখবে।',
+    'YEAR_END': 'বছর শেষের সেল: প্রথম লাইনেই বছর শেষের সেলের কথা; বিদায়ী বছরের কৃতজ্ঞতা বড়জোর কয়েকটি শব্দে।',
+    'NEW_YEAR': 'নতুন বছরের প্রথম সেল: প্রথম লাইনেই ছোট শুভেচ্ছা, তারপর বছরের প্রথম অফার হিসেবে লেখো। সাল লিখলে আজকের তারিখ থেকে ঠিক সালটি লিখবে।',
     'FESTIVAL': 'পূজা / উৎসবের পোস্ট: শুভেচ্ছা ও ভক্তিভাব দিয়ে শুরু, উৎসবের প্রস্তুতির সাথে পণ্যকে মেলাও। কোন উৎসব তা নির্দেশনায় না থাকলে নির্দিষ্ট উৎসবের নাম বা তারিখ বানাবে না।',
     'NEW_ARRIVAL': 'নতুন পণ্য: নতুন এসেছে এই আনন্দ দিয়ে শুরু, পণ্যের বিশেষত্ব তুলে ধরো।',
     'COMBO': 'কম্বো / প্যাকেজ: কী কী একসাথে পাওয়া যাচ্ছে তালিকা আকারে দেখাও, একসাথে নেওয়ার সুবিধা বলো।',
@@ -538,6 +538,15 @@ CAPTION_TYPES = {
 
 # No selling.
 SOFT_TYPES = ('DEVOTIONAL', 'QUESTION', 'GREETING')
+# Short and straight to the offer.
+SALE_TYPES = ('FLASH_SALE', 'DHAMAKA', 'MONTH_END', 'YEAR_END', 'NEW_YEAR', 'FREE_DELIVERY', 'LAST_CHANCE', 'PROMO_CODE', 'APP_OFFER')
+# These tell a story and may be long.
+STORY_TYPES = ('DEVOTIONAL', 'FESTIVAL', 'SEASONAL', 'THANK_YOU')
+# Characters, without the website lines and hashtags, when the admin names no length.
+_USUAL_LENGTH = {
+    **dict.fromkeys(SALE_TYPES, 220), **dict.fromkeys(STORY_TYPES, 800),
+    **dict.fromkeys(('CHECKLIST', 'GIVEAWAY', 'REVIEW', 'HOW_TO'), 600), 'COMBO': 450,
+}
 
 # These are about one real fact only the admin has; without it the AI would make it up.
 CAPTION_NEEDS_NOTE = {
@@ -568,7 +577,9 @@ def generate_caption(product_ids: list[int], instruction: str, draft: str, platf
 
     products = _product_lines(product_ids)
     instagram = IG in platforms
-    limit = _asked_length(instruction)
+    asked, sale = _asked_length(instruction), caption_type in SALE_TYPES
+    limit = asked or _USUAL_LENGTH.get(caption_type, 350)
+    most = asked or int(limit * 1.3)  # our own length needn't be exact
     prompt = '\n'.join(x for x in [
         'তুমি "পূজারিঘর" (PujariGhar) নামের একটি বাংলাদেশি অনলাইন পূজার সামগ্রীর দোকানের সোশ্যাল মিডিয়া কপিরাইটার।',
         'একটি ফেসবুক' + (' ও ইনস্টাগ্রাম' if instagram else '') + ' পোস্টের লেখা লেখো।',
@@ -579,14 +590,19 @@ def generate_caption(product_ids: list[int], instruction: str, draft: str, platf
         '- ছাড়ের পরিমাণ, অফারের শেষ তারিখ/সময়, স্টক সংখ্যা, ফ্রি ডেলিভারি বা উপহার — পণ্যের তথ্য বা নির্দেশনায় না থাকলে লিখবে না।',
         '- Markdown ব্যবহার করবে না (** বা __ নয়), ফেসবুকে এগুলো চিহ্ন হিসেবেই দেখা যায়।',
         '- পুরো লেখা বাংলায়, সহজ ও আন্তরিক ভাষায়, ভক্তিভাব বজায় রেখে।',
-        '- শুরুতে মনোযোগ কাড়ার মতো একটি লাইন, তারপর ২–৪ লাইনে পণ্যের মূল দিক; প্রাসঙ্গিক ইমোজি পরিমিত ব্যবহার করো।',
+        ('- এটি অফারের পোস্ট, রচনা নয়। ৩–৪টি ছোট লাইন, প্রতিটি লাইন একটি ইমোজি দিয়ে শুরু ও সর্বোচ্চ ১০ শব্দ: '
+         '(১) অফারের নাম, (২) কোন পণ্যে কী অফার, (৩) পণ্যের একটি মূল গুণ, (৪) এখনই অর্ডারের আহ্বান। অনুচ্ছেদ, ভূমিকা বা আবেগের লম্বা কথা নয়।\n'
+         '- ছাড়ের পরিমাণ জানা থাকলে সেটিই স্পষ্ট লেখো। জানা না থাকলে "দারুণ সব ছাড়" বা "বিশেষ ছাড়" এমন অস্পষ্ট কথা লিখবে না।') if sale else
+        '- গল্প বা অনুভূতির মতো করে লেখো: মনোযোগ কাড়ার মতো শুরু, তারপর ২–৩টি ছোট অনুচ্ছেদ; প্রাসঙ্গিক ইমোজি পরিমিত ব্যবহার করো।' if caption_type in STORY_TYPES else
+        '- শুরুতে মনোযোগ কাড়ার মতো একটি ছোট লাইন, তারপর ২–৩টি ছোট বাক্যে মূল কথা; প্রাসঙ্গিক ইমোজি পরিমিত ব্যবহার করো। অফার বা সেলের পোস্ট হলে শুধু ৩–৪টি ছোট লাইন।',
+        '' if caption_type in STORY_TYPES else '- মুখের সহজ ভাষায় ছোট বাক্য। "অকৃত্রিম", "পরম পাথেয়", "আভিজাত্যের ছোঁয়া", "নান্দনিক", "মনোমুগ্ধকর" এমন ভারী বা কাব্যিক শব্দ নয়।',
         '- কোনো দাম বা টাকার পরিমাণ লিখবে না (৳ বা টাকা), বিবরণ বা খসড়ায় থাকলেও না; শুধু অতিরিক্ত নির্দেশনায় টাকার পরিমাণ দেওয়া থাকলে সেটুকু লেখা যাবে। যা দেওয়া নেই তা দাবি করবে না।',
         '- শেষে অর্ডারের আহ্বান: ইনবক্সে মেসেজ করুন, ওয়েবসাইট ভিজিট করুন ও অ্যাপ ডাউনলোড করুন।',
         f'- হ্যাশট্যাগের ঠিক আগে হুবহু এই দুই লাইন রাখো (ডোমেইন বদলাবে না, https:// বা www যোগ করবে না):\n{CTA_LINES}',
         f'- একদম শেষে ৬–১২টি প্রাসঙ্গিক হ্যাশট্যাগ (বাংলা ও ইংরেজি মিলিয়ে), #pujarighar অবশ্যই থাকবে{"; মোট ৩০টির বেশি নয়" if instagram else ""}।',
         f'- ওপরের {SITE_URL} ও {APP_URL} ছাড়া আর কোনো লিংক লিখবে না (পণ্যের লিংক আলাদা যোগ হবে)। শুধু পোস্টের লেখাটুকু দাও — কোনো ব্যাখ্যা, শিরোনাম বা উদ্ধৃতিচিহ্ন নয়।',
         (f'- সবচেয়ে জরুরি: ওয়েবসাইট/অ্যাপের দুই লাইন ও হ্যাশট্যাগ বাদে মূল লেখা স্পেসসহ সর্বোচ্চ {limit} অক্ষর। '
-         'এর জন্য ওপরের লাইনসংখ্যা মানতে হবে না; শুধু সবচেয়ে দরকারি কথাগুলো রাখো।') if limit else '- মোট ১২০০ অক্ষরের মধ্যে।',
+         'এর জন্য ওপরের লাইনসংখ্যা মানতে হবে না; শুধু সবচেয়ে দরকারি কথাগুলো রাখো।'),
         ('পণ্য:\n' + '\n'.join(f'{i + 1}. {line}' for i, line in enumerate(products))) if products else '',
         f'অতিরিক্ত নির্দেশনা: {instruction.strip()}' if instruction.strip() else '',
         ('এই শুরুর লাইনগুলো আগে ব্যবহার হয়েছে, এগুলোর থেকে আলাদা ভাবনা ও শুরু দিয়ে লেখো:\n' + '\n'.join(f'- {a}' for a in avoid)) if avoid else '',
@@ -617,16 +633,15 @@ def generate_caption(product_ids: list[int], instruction: str, draft: str, platf
     text = ask(prompt)
     if not text:
         raise RuntimeError('AI কিছু লেখেনি — আবার চেষ্টা করুন')
-    if limit:
-        # Models can't count characters, so check it here and ask once more.
-        main, closing = _main_text(text)
-        if len(main) > limit:
-            try:
-                shorter = _main_text(ask(
-                    f'নিচের লেখাটি {len(main)} অক্ষর। অর্থ, তথ্য ও ভাব ঠিক রেখে ছোট করে স্পেসসহ সর্বোচ্চ {int(limit * 0.85)} অক্ষরে লেখো। '
-                    f'নতুন তথ্য, লিংক বা হ্যাশট্যাগ যোগ করবে না। শুধু লেখাটুকু দাও।\n\n{main}'))[0]
-                main = shorter if shorter and len(shorter) < len(main) else main
-            except Exception as e:
-                logger.warning(f'Caption shortening failed: {e}')
-        text = f'{_cut(main, limit)}\n\n{closing}'.strip()
+    # Models can't count characters, so check it here and ask once more.
+    main, closing = _main_text(text)
+    if len(main) > most:
+        try:
+            shorter = _main_text(ask(
+                f'নিচের লেখাটি {len(main)} অক্ষর। অর্থ, তথ্য, ভাব ও লাইন ভাগ ঠিক রেখে ছোট করে স্পেসসহ সর্বোচ্চ {int(limit * 0.85)} অক্ষরে লেখো। '
+                f'নতুন তথ্য, লিংক বা হ্যাশট্যাগ যোগ করবে না। শুধু লেখাটুকু দাও।\n\n{main}'))[0]
+            main = shorter if shorter and len(shorter) < len(main) else main
+        except Exception as e:
+            logger.warning(f'Caption shortening failed: {e}')
+    text = f'{_cut(main, most)}\n\n{closing}'.strip()
     return _ensure_cta(text)

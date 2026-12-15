@@ -22,7 +22,7 @@ MIN_AHEAD = timedelta(minutes=2)
 MAX_AHEAD = timedelta(days=60)
 
 # Offer types the planner may use, and only when the admin typed the offer.
-SALE_TYPES = ('FLASH_SALE', 'DHAMAKA', 'MONTH_END', 'YEAR_END', 'NEW_YEAR', 'FREE_DELIVERY', 'LAST_CHANCE', 'PROMO_CODE', 'APP_OFFER')
+SALE_TYPES = ses.SALE_TYPES
 
 
 class PlanError(ValueError):
