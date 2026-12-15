@@ -33,7 +33,7 @@ import requests
 from django.core.files.base import ContentFile
 from django.db import close_old_connections, connection
 from django.utils import timezone
-from PIL import Image
+from PIL import Image, ImageChops
 
 from api.models import ProductImage, SiteSetting, SocialImage
 from api.services.social_post_service import to_jpeg
@@ -121,6 +121,7 @@ def clean_overlay(raw) -> dict:
 
 
 _BANNER_WORDS = {'kicker': 30, 'line1': 26, 'line2': 26, 'left': 14, 'big': 10, 'right': 14, 'ribbon': 36}
+_VOWEL_SIGNS = {'a': 'া', 'e': 'ে', 'i': 'ি', 'o': 'ো', 'u': 'ু'}
 _BANGLA_DIGITS = str.maketrans('০১২৩৪৫৬৭৮৯', '0123456789')
 
 
@@ -146,13 +147,14 @@ def _banner_facts(row: SocialImage) -> str:
     return facts
 
 
-def _banner_design(key: str, row: SocialImage, facts: str) -> tuple[dict, str]:
-    """(the words and colour, an English description of the background)"""
+def _banner_design(key: str, row: SocialImage, facts: str, photo: str | None) -> tuple[dict, str]:
+    """(the words and colour, an English description of the scene behind them)"""
     source = f'{row.prompt}\n{facts}'
     question = '\n'.join(x for x in (
         'তুমি একটি বাংলাদেশি অনলাইন পূজার দোকানের ব্যানার ডিজাইনার। নিচের নির্দেশনা থেকে একটি সেল ব্যানারের লেখাগুলো সাজাও।',
         f'নির্দেশনা: {row.prompt}' if row.prompt else '',
         facts,
+        'ছবিটি শুধু background লাইনের জন্য: পণ্যটি কী তা দেখো। ছবির ভেতরের কোনো লেখা ব্যবহার করবে না।' if photo else '',
         'নিয়ম: তারিখ, ছাড়, দাম, কোড বা শর্ত শুধু ওপরে থাকলে লিখবে, কিছু বানাবে না। সঠিক বাংলা বানান। যে লাইনের তথ্য নেই সেখানে key-এর পরে কিছু লিখবে না। একই কথা দুই লাইনে লিখবে না। বন্ধনীর ভেতরের লেখা শুধু উদাহরণ।',
         'ঠিক এই ৯টি লাইন দাও, প্রতিটি "key: লেখা" আকারে, আর কিছু নয়:',
         'kicker: ওপরের ছোট লেখা, যেমন সময় বা উপলক্ষ (ডিসেম্বর মাসজুড়ে)',
@@ -163,18 +165,27 @@ def _banner_design(key: str, row: SocialImage, facts: str) -> tuple[dict, str]:
         'right: সংখ্যার ডানের শব্দ (ছাড়!)',
         'ribbon: নিচের ফিতার লেখা, শুরু/শেষ তারিখ বা শর্ত (১ ডিসেম্বর থেকে শুরু)',
         'color: ব্যানারের মূল গাঢ় রং #rrggbb; নির্দেশনায় রং বা উৎসব থাকলে সেই অনুযায়ী, নইলে #C8001B',
-        'background: 40-60 English words, only the background art: the same main colour, light rays, themed decorations from the instruction placed near the edges, clean empty centre, no text',
+        'background: one line, 50-70 English words, a real photograph taken in a real place, not a design. '
+        + ('Say what the product in the photo is and how such an item would really be displayed (standing, lying, hanging on a small stand), and the real surface it rests on; ' if photo else 'Say what real surface is at the bottom and which real objects lie on it; ')
+        + 'two or three real props that suit the instruction, grouped unevenly at the sides; a plain wall or cloth of the main colour behind; where the light comes from. No text',
     ) if x)
     for attempt in range(2):
         try:
-            answer = _ask(key, question)
+            answer = _ask(key, question, photo)
             raw = {k: v.strip(' *"“”').strip() for k, v in re.findall(r'^\W*(\w+)\W*?:[ \t]*(.*)$', answer, re.M)}
             words = clean_banner({k: v for k, v in raw.items() if k in _BANNER_WORDS or k == 'color'})
+            for k in _BANNER_WORDS:  # the model sometimes ends a Bengali word in an English vowel ("মাসজুড়e")
+                words[k] = re.sub(r'(?<=[\u0980-\u09FF])[aeiou](?![A-Za-z])', lambda m: _VOWEL_SIGNS[m[0]], words[k])
             # Never let a made-up discount, price or date through.
             known = set(re.findall(r'\d+', source.translate(_BANGLA_DIGITS)))
             for k in _BANNER_WORDS:
                 if set(re.findall(r'\d+', words[k].translate(_BANGLA_DIGITS))) - known:
                     words[k] = ''
+            # "Flat 25%" and "up to 25%" are different offers: only say the one that was asked for.
+            if 'সর্বোচ্চ' in source and '%' in words['big']:
+                words['left'] = 'সর্বোচ্চ'
+            elif re.search('ফ্ল্যাট|ফ্লাট|সর্বোচ্চ', words['left']) and not re.search('ফ্ল্যাট|ফ্লাট|flat', source, re.I):
+                words['left'] = ''
             if not words['big']:
                 words['left'] = words['right'] = ''
             if words['line1'] or words['line2']:
@@ -187,16 +198,40 @@ def _banner_design(key: str, row: SocialImage, facts: str) -> tuple[dict, str]:
 
 
 def _make_banner(row: SocialImage, key: str, facts: str) -> bytes:
-    """Sets row.overlay to the words; returns the background."""
-    words, background = _banner_design(key, row, facts)
+    """Sets row.overlay to the words; returns the photograph they go on."""
+    photo = _input_photo(row.product_image) if row.product_image_id else None
+    with ThreadPoolExecutor(1) as pool:  # no database use inside
+        cut = pool.submit(_cut_out, key, photo) if photo else None
+        words, scene = _banner_design(key, row, facts, photo)
+        cut = _place(cut.result(), row.ratio) if cut else None
     row.overlay = words
-    prompt = (f'Background art for a bold sale banner, main colour {words["color"]}. {background} Bright radial light rays from the centre, darker edges, '
-              f'confetti, small rings and triangles near the edges, glossy 3D vector style. The centre is empty and clean. {_NO_TEXT}')
-    if not row.product_image_id:
-        return _draw(key, prompt, '2K', row.ratio)
-    return _draw(key, f'{prompt} The product from the given photo stands small at the bottom centre, only in the bottom third of the frame, '
-                      'unchanged, with a soft golden glow behind it. The upper two thirds are empty background.',
-                 '2K', row.ratio, _cut_out(key, _input_photo(row.product_image)))
+    prompt = (
+        f'A real advertising photograph, shot with a full-frame camera and an 85mm lens. {scene} '
+        f'The upper two thirds of the frame is only a plain, softly lit, out-of-focus wall in deep {words["color"]}, with gentle natural light falloff and nothing on it. '
+        + ('The item from the given photo is the hero, sharp and in focus, at the same place and the same size in the frame as in the given photo, all of it below the middle. It really rests on the surface, with true contact shadows and reflections, '
+           'lit by the same warm light as everything around it, with small props beside it. Keep its design, colours, material and pieces; its angle may change to sit naturally. '
+           if cut else 'The real objects are only in the bottom third of the frame, resting on the surface with true contact shadows. ')
+        + 'Slightly uneven, hand-arranged styling, shallow depth of field, real textures, fine film grain. '
+          'Not an illustration, not 3D, not a template: no confetti, no light rays, no glow or halo, no floating objects, no mirrored corners, no border or frame. ' + _NO_TEXT)
+    return _draw(key, prompt, '2K', row.ratio, cut)
+
+
+def _place(cut: str, ratio: str) -> str:
+    """The cut-out product, small, at the bottom of an empty frame of the final shape. The image
+    model keeps the layout of the photo it is given, so this keeps the product clear of the words."""
+    img = Image.open(BytesIO(base64.b64decode(cut.split(',', 1)[1]))).convert('RGB')
+    box = ImageChops.difference(img, Image.new('RGB', img.size, 'white')).convert('L').point(lambda v: 255 if v > 24 else 0).getbbox()
+    img = img.crop(box) if box else img
+    a, b = (int(x) for x in ratio.split(':'))
+    k = 1280 / max(a, b)
+    w, h = round(a * k), round(b * k)
+    scale = min(w * 0.62 / img.width, h * 0.33 / img.height)
+    img = img.resize((max(1, round(img.width * scale)), max(1, round(img.height * scale))), Image.LANCZOS)
+    frame = Image.new('RGB', (w, h), 'white')
+    frame.paste(img, ((w - img.width) // 2, round(h * 0.95) - img.height))
+    buf = BytesIO()
+    frame.save(buf, 'JPEG', quality=92)
+    return _data_uri(buf.getvalue())
 
 
 def _input_photo(photo: ProductImage) -> str:
