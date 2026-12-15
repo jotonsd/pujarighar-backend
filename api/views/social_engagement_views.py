@@ -241,5 +241,5 @@ def social_ai_caption(request):
         return _error('AI unavailable', str(e), 503)
     except Exception as e:
         logger.warning(f'AI caption failed: {e}')
-        return _error('AI unavailable', 'Gemini did not answer — please try again in a moment.', 503)
+        return _error('AI unavailable', 'AI উত্তর দেয়নি, একটু পরে আবার চেষ্টা করুন', 503)
     return ApiResponse(message='Caption', data={'text': text})

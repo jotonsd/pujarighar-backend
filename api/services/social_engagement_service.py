@@ -21,6 +21,7 @@ from django.core.cache import cache
 from django.utils import timezone
 
 from api.models import Product, ProductImage, SiteSetting, SocialPost
+from api.services import social_image_service as sis
 from api.services.social_poster_service import product_sizes
 from api.services.social_post_service import (
     MetaError, _BASE, _check, _credentials, _get, _instagram_account_id, _post,
@@ -425,19 +426,24 @@ def get_insights(days: int | None = None, refresh: bool = False, date_from=None,
 # ── AI caption (Gemini) ─────────────────────────────────────────────────────────
 
 def _product_lines(product_ids: list[int], stock: bool = False) -> list[str]:
+    """stock: also price, sizes and stock, for answering customers. Posts never name a price,
+    so without it the AI only gets to know the discount."""
     lines = []
     for p in Product.objects.filter(id__in=product_ids).select_related('category')[:10]:
         try:
             price, original = p.effective_price, p.original_price
         except Exception:
             price, original = p.unit_price, p.unit_price
-        price_txt = f'৳{price:,.0f}' if price else ''
-        if price and original and original > price:
-            price_txt += f' (আগে ৳{original:,.0f})'
+        cheaper = price and original and original > price
+        if stock:
+            price_txt = f'দাম: ৳{price:,.0f}' + (f' (আগে ৳{original:,.0f})' if cheaper else '') if price else ''
+        else:
+            percent = int((original - price) / original * 100) if cheaper else 0
+            price_txt = f'ছাড়: {percent}%' if percent else ''
         desc = re.sub(r'<[^>]+>', ' ', p.description_bn or p.description_en or '')
         desc = re.sub(r'\s+', ' ', desc).strip()[:300]
         lines.append(' | '.join(x for x in [
-            f'নাম: {p.name_bn}', f'English: {p.name_en}', f'দাম: {price_txt}' if price_txt else '',
+            f'নাম: {p.name_bn}', f'English: {p.name_en}', price_txt,
             f'ক্যাটাগরি: {p.category.name_bn}' if p.category_id else '', f'বিবরণ: {desc}' if desc else '',
             *((product_sizes([ProductImage(product=p)]), 'স্টকে আছে' if p.stock_on_hand > 0 else 'স্টকে নেই') if stock else ()),
         ] if x))
@@ -502,7 +508,7 @@ def _cut(text: str, limit: int) -> str:
 # What kind of post the AI writes. Keys match CAPTION_TYPES in SocialPostComposer.tsx.
 CAPTION_TYPES = {
     'AUTO': 'পণ্য, নির্দেশনা ও আজকের তারিখ দেখে সবচেয়ে মানানসই ধরনটি নিজে বেছে নাও (যেমন সেল, উৎসব, নতুন পণ্য বা সাধারণ পরিচিতি)। '
-            'পণ্যে আগের দাম বা নির্দেশনায় অফার না থাকলে সেল বা ছাড়ের পোস্ট লিখবে না।',
+            'পণ্যে ছাড় বা নির্দেশনায় অফার না থাকলে সেল বা ছাড়ের পোস্ট লিখবে না।',
     'FLASH_SALE': 'ফ্ল্যাশ সেল: ছোট, দ্রুত ও জরুরি ভাব; প্রথম লাইনেই "ফ্ল্যাশ সেল" থাকবে, এখনই অর্ডার করার তাগিদ দাও।',
     'DHAMAKA': 'ধামাকা অফার: খুব উচ্ছ্বসিত, জমজমাট ভাব; প্রথম লাইনেই "ধামাকা অফার" থাকবে, অফারটিই বড় আকর্ষণ হিসেবে দেখাও। ভক্তিমূলক পণ্যের সম্মান বজায় রাখবে।',
     'MONTH_END': 'মাস শেষের সেল: চলতি মাসের নাম উল্লেখ করে মাস শেষের অফার হিসেবে লেখো, মাস শেষ হওয়ার আগে অর্ডারের আহ্বান দাও।',
@@ -530,7 +536,7 @@ CAPTION_TYPES = {
     'GREETING': 'শুভেচ্ছা: শুভ সকাল, একাদশী বা সাধারণ দিনের ছোট ভক্তিময় শুভেচ্ছা, ৩–৪ লাইন, বিক্রির চাপ নয়। আজ কোন তিথি তা নির্দেশনায় না থাকলে দাবি করবে না।',
 }
 
-# No selling: these never mention a price.
+# No selling.
 SOFT_TYPES = ('DEVOTIONAL', 'QUESTION', 'GREETING')
 
 # These are about one real fact only the admin has; without it the AI would make it up.
@@ -541,15 +547,24 @@ CAPTION_NEEDS_NOTE = {
 }
 
 
-def generate_caption(product_ids: list[int], instruction: str, draft: str, platforms: list[str], link: str,
-                     caption_type: str = 'AUTO', publish_at=None, avoid: list[str] | None = None) -> str:
-    """publish_at: when a planned post goes out, so dates and greetings fit that
-    day, not today. avoid: opening lines already used, to keep a plan varied."""
-    s = SiteSetting.get()
-    if not s.gemini_api_key:
-        raise RuntimeError('Gemini API key is not set in Settings → AI.')
+def _ask_gemini(s: SiteSetting, question: str) -> str:
     from google import genai
     from google.genai import types
+    client = genai.Client(api_key=s.gemini_api_key, http_options=types.HttpOptions(timeout=30000))
+    return client.models.generate_content(
+        model=s.gemini_model or 'gemini-3.1-flash-lite',
+        contents=[types.Content(role='user', parts=[types.Part(text=question)])],
+    ).text or ''
+
+
+def generate_caption(product_ids: list[int], instruction: str, draft: str, platforms: list[str], link: str,
+                     caption_type: str = 'AUTO', publish_at=None, avoid: list[str] | None = None) -> str:
+    """Gemini writes it; Agnes does when Gemini fails (its daily limit, mostly).
+    publish_at: when a planned post goes out, so dates and greetings fit that
+    day, not today. avoid: opening lines already used, to keep a plan varied."""
+    s = SiteSetting.get()
+    if not s.gemini_api_key and not s.agnes_api_key:
+        raise RuntimeError('সেটিংস → এআই সহায়তা থেকে Gemini বা Agnes API কী দিন')
 
     products = _product_lines(product_ids)
     instagram = IG in platforms
@@ -565,8 +580,7 @@ def generate_caption(product_ids: list[int], instruction: str, draft: str, platf
         '- Markdown ব্যবহার করবে না (** বা __ নয়), ফেসবুকে এগুলো চিহ্ন হিসেবেই দেখা যায়।',
         '- পুরো লেখা বাংলায়, সহজ ও আন্তরিক ভাষায়, ভক্তিভাব বজায় রেখে।',
         '- শুরুতে মনোযোগ কাড়ার মতো একটি লাইন, তারপর ২–৪ লাইনে পণ্যের মূল দিক; প্রাসঙ্গিক ইমোজি পরিমিত ব্যবহার করো।',
-        ('- পণ্যের দাম উল্লেখ করবে না, যা দেওয়া নেই তা দাবি করবে না।' if caption_type in SOFT_TYPES else
-         '- পণ্যের দাম দেওয়া থাকলে দাম উল্লেখ করো, দাম বানিয়ে লিখবে না, যা দেওয়া নেই তা দাবি করবে না।'),
+        '- কোনো দাম বা টাকার পরিমাণ লিখবে না (৳ বা টাকা), বিবরণ বা খসড়ায় থাকলেও না; শুধু অতিরিক্ত নির্দেশনায় টাকার পরিমাণ দেওয়া থাকলে সেটুকু লেখা যাবে। যা দেওয়া নেই তা দাবি করবে না।',
         '- শেষে অর্ডারের আহ্বান: ইনবক্সে মেসেজ করুন, ওয়েবসাইট ভিজিট করুন ও অ্যাপ ডাউনলোড করুন।',
         f'- হ্যাশট্যাগের ঠিক আগে হুবহু এই দুই লাইন রাখো (ডোমেইন বদলাবে না, https:// বা www যোগ করবে না):\n{CTA_LINES}',
         f'- একদম শেষে ৬–১২টি প্রাসঙ্গিক হ্যাশট্যাগ (বাংলা ও ইংরেজি মিলিয়ে), #pujarighar অবশ্যই থাকবে{"; মোট ৩০টির বেশি নয়" if instagram else ""}।',
@@ -579,13 +593,22 @@ def generate_caption(product_ids: list[int], instruction: str, draft: str, platf
         f'বর্তমান খসড়া (চাইলে এর ভাবনা কাজে লাগাও):\n{draft.strip()[:1500]}' if draft.strip() else '',
     ] if x)
 
-    client = genai.Client(api_key=s.gemini_api_key, http_options=types.HttpOptions(timeout=30000))
+    gemini_works = bool(s.gemini_api_key)
+
     def ask(question: str) -> str:
-        response = client.models.generate_content(
-            model=s.gemini_model or 'gemini-3.1-flash-lite',
-            contents=[types.Content(role='user', parts=[types.Part(text=question)])],
-        )
-        answer = (response.text or '').strip().strip('"').strip()
+        nonlocal gemini_works
+        answer = ''
+        if gemini_works:
+            try:
+                answer = _ask_gemini(s, question)
+            except Exception as e:
+                if not s.agnes_api_key:
+                    raise
+                logger.warning(f'Gemini caption failed, trying Agnes: {str(e)[:300]}')
+            gemini_works = bool(answer)
+        if not answer and s.agnes_api_key:
+            answer = sis.fix_vowels(sis.ask(s.agnes_api_key, question))
+        answer = answer.strip().strip('"').strip()
         # Models sometimes wrap the answer in a code fence.
         answer = re.sub(r'^```[a-z]*\n?|\n?```$', '', answer).strip()
         # Facebook shows **bold** as literal asterisks.
@@ -593,14 +616,14 @@ def generate_caption(product_ids: list[int], instruction: str, draft: str, platf
 
     text = ask(prompt)
     if not text:
-        raise RuntimeError('Gemini returned an empty answer — try again.')
+        raise RuntimeError('AI কিছু লেখেনি — আবার চেষ্টা করুন')
     if limit:
         # Models can't count characters, so check it here and ask once more.
         main, closing = _main_text(text)
         if len(main) > limit:
             try:
                 shorter = _main_text(ask(
-                    f'নিচের লেখাটি {len(main)} অক্ষর। অর্থ, দাম ও ভাব ঠিক রেখে ছোট করে স্পেসসহ সর্বোচ্চ {int(limit * 0.85)} অক্ষরে লেখো। '
+                    f'নিচের লেখাটি {len(main)} অক্ষর। অর্থ, তথ্য ও ভাব ঠিক রেখে ছোট করে স্পেসসহ সর্বোচ্চ {int(limit * 0.85)} অক্ষরে লেখো। '
                     f'নতুন তথ্য, লিংক বা হ্যাশট্যাগ যোগ করবে না। শুধু লেখাটুকু দাও।\n\n{main}'))[0]
                 main = shorter if shorter and len(shorter) < len(main) else main
             except Exception as e:

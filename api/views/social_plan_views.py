@@ -112,7 +112,7 @@ def write_social_plan(request, pk):
         return _error('AI unavailable', str(e), 503)
     except Exception as e:
         logger.warning(f'AI plan caption failed: {e}')
-        return _error('AI unavailable', 'Gemini উত্তর দেয়নি, একটু পরে আবার চেষ্টা করুন', 503)
+        return _error('AI unavailable', 'AI উত্তর দেয়নি, একটু পরে আবার চেষ্টা করুন', 503)
     post.refresh_from_db()
     return ApiResponse(message='Written', data=_one(post))
 
