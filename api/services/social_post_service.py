@@ -394,7 +394,50 @@ def can_retry(post: SocialPost) -> bool:
     """It failed somewhere, and everything it was made of is still here."""
     if post.status not in (SocialPost.STATUS_PARTIAL, SocialPost.STATUS_FAILED) or all(_settled(post, p) for p in post.platforms):
         return False
-    return all(i.get('source') == 'product' or (i.get('path') and default_storage.exists(i['path'])) for i in post.images)
+    here = lambda i: bool(i.get('path')) and default_storage.exists(i['path'])
+    if video := next((i for i in post.images if i.get('video')), None):
+        return here(video) or bool(_instagram_copy(post))
+    return all(i.get('source') == 'product' or here(i) for i in post.images)
+
+
+def _instagram_copy(post: SocialPost) -> str:
+    """Id of the post's video on Instagram, to fetch it from when ours is gone. A story is there for a day."""
+    result = (post.results or {}).get(IG) or {}
+    if result.get('status') != 'ok' or not result.get('ids'):
+        return ''
+    if post.post_type == SocialPost.TYPE_STORY and (not post.published_at or post.published_at < timezone.now() - timedelta(hours=23)):
+        return ''
+    return str(result['ids'][0])
+
+
+def _restore_video(post: SocialPost) -> None:
+    item = next((i for i in post.images if i.get('video')), None)
+    if not item or (item.get('path') and default_storage.exists(item['path'])):
+        return
+    _, token = _credentials()
+    url = _get(_instagram_copy(post), token, fields='media_url').get('media_url')
+    if not url:
+        raise MetaError('ইনস্টাগ্রাম ভিডিওটি দেয়নি। নতুন করে পোস্ট করুন।')
+    resp = requests.get(url, timeout=_VIDEO_TIMEOUT)
+    resp.raise_for_status()
+    if resp.content[4:8] != b'ftyp':
+        raise MetaError('ইনস্টাগ্রাম থেকে পাওয়া ফাইলটি MP4 ভিডিও নয়। নতুন করে পোস্ট করুন।')
+    item['path'] = save_upload(resp.content, 'video.mp4')
+    item['url'] = _public_url(item['path'])
+    post.save(update_fields=['images', 'updated_at'])
+
+
+def _publish_again(post: SocialPost) -> None:
+    try:
+        _restore_video(post)
+    except Exception as e:
+        logger.warning(f'Social post {post.id}: its video could not be fetched from Instagram: {e}')
+        error = str(e) if isinstance(e, MetaError) else 'ইনস্টাগ্রাম থেকে ভিডিওটি আনা যায়নি। একটু পরে আবার চেষ্টা করুন।'
+        post.results = {**post.results, **{p: {'status': 'failed', 'error': error} for p in post.platforms if not _settled(post, p)}}
+        post.status = SocialPost.STATUS_PARTIAL  # it is on Instagram
+        post.save(update_fields=['results', 'status', 'updated_at'])
+        return
+    publish(post)
 
 
 def _send(post: SocialPost, platform: str, photos: list[bytes], video: str) -> dict:
@@ -504,7 +547,7 @@ def retry(post: SocialPost) -> bool:
             status=SocialPost.STATUS_PUBLISHING, results=results, updated_at=timezone.now()):
         return False
     post.refresh_from_db()
-    _in_background(publish, post)
+    _in_background(_publish_again, post)
     return True
 
 
