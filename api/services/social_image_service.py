@@ -151,13 +151,16 @@ def number(value, low: float, high: float, default: float) -> float:
 
 def clean_banner(raw) -> dict:
     raw = raw if isinstance(raw, dict) else {}
-    color, scale = str(raw.get('color') or ''), raw.get('scale') if isinstance(raw.get('scale'), dict) else {}
+    color = str(raw.get('color') or '')
+    scale, colors = (raw.get(k) if isinstance(raw.get(k), dict) else {} for k in ('scale', 'colors'))
     return {
         **{k: str(raw.get(k) or '').strip()[:n] for k, n in BANNER_WORDS.items()},
         'color':   color if re.fullmatch(r'#[0-9a-fA-F]{6}', color) else '#C8001B',
         'brand':   bool(raw.get('brand', True)),
         'website': bool(raw.get('website', True)),
         'scale':   {k: number(scale.get(k), .4, 2.5, 1) for k in _BANNER_ROWS},
+        # '' is the design's own colour.
+        'colors':  {k: colors[k] if re.fullmatch(r'#[0-9a-fA-F]{6}', str(colors.get(k))) else '' for k in _BANNER_ROWS},
         'y':       number(raw.get('y'), -.3, .9, 0),
     }
 

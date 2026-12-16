@@ -1,8 +1,8 @@
 """Social Post → AI Media → offer banner: big 3D letters over a photograph of the product.
 
 The text model picks the words, the image model makes the photograph (the product at the
-bottom, a plain wall above it) and the browser draws the words (imageBanner.ts). So they
-are always spelled right, can be changed afterwards, and move in a video.
+bottom, the place behind it dark and out of focus above) and the browser draws the words
+(imageBanner.ts). So they are always spelled right, can be changed afterwards, and move in a video.
 """
 import logging
 import re
@@ -22,16 +22,16 @@ def _prices(photos: list[ProductImage]) -> dict:
     for several products together: each has its own price."""
     products = {x.product_id: x.product for x in photos}
     if len(products) != 1:
-        return {'ribbon': '', 'percent': 0, 'varies': False}
+        return {'ribbon': '', 'price': '', 'percent': 0, 'varies': False}
     p, = products.values()
     price, before = p.effective_price, p.original_price
     varies = len({v.effective_price for v in p.variants.filter(is_active=True)}) > 1
-    parts = [product_sizes(photos).replace(':', '', 1)]
+    size, cost = product_sizes(photos).replace(':', '', 1), ''
     if price:
         now = f'৳{price:.0f}' + (' থেকে' if varies else '')
-        parts.append(f'মূল্য ৳{before:.0f}, এখন {now}' if before > price and not varies else f'মূল্য {now}')
+        cost = f'মূল্য ৳{before:.0f}, এখন {now}' if before > price and not varies else f'মূল্য {now}'
     return {
-        'ribbon': ' | '.join(x for x in parts if x), 'varies': varies,
+        'ribbon': ' | '.join(x for x in (size, cost) if x), 'price': cost, 'varies': varies,
         'percent': int((before - price) / before * 100) if before > price else 0,
     }
 
@@ -58,7 +58,8 @@ def _design(key: str, row: SocialImage, facts: str, shop: dict, photo: str | Non
         'background: one line, 50-70 English words, a real photograph taken in a real place, not a design. '
         + ('Say what the product in the photo is and how such an item would really be displayed (standing, lying, hanging on a small stand), and the real surface it rests on; ' if photo else 'Say what real surface is at the bottom and which real objects lie on it; ')
         + 'two or three real props from Hindu puja decor that suit this product and differ from banner to banner (marigolds, a peacock feather, a brass lamp or bell, a conch, a kalash, bel leaves, a carved wooden temple frame), grouped unevenly at the sides; '
-          'a plain wall or cloth of the main colour behind; where the light comes from. No text, no deity figure unless asked for',
+          'what is far behind in that same place, dark and softly out of focus, different from banner to banner (a carved temple arch or pillars, a home altar, old brick temple wall, hanging garlands, distant lamp lights), never a plain coloured wall or backdrop; '
+          'where the warm light comes from. If the instruction names a colour, let real things in the place have it. No text, no deity figure unless asked for',
     ) if x)
     known = set(re.findall(r'\d+', source.translate(sis.BANGLA_DIGITS)))
     for attempt in range(2):
@@ -81,7 +82,9 @@ def _design(key: str, row: SocialImage, facts: str, shop: dict, photo: str | Non
             words.update(left='মাত্র', right='থেকে')
         if not words['big']:
             words['left'] = words['right'] = ''
-        words['ribbon'] = words['ribbon'] or shop['ribbon'][:sis.BANNER_WORDS['ribbon']]
+        if re.fullmatch(r'সাইজ[\s:]*[\d০-৯, ]+', words['ribbon']) and shop['price']:  # only the size: the price belongs with it
+            words['ribbon'] += f' | {shop["price"]}'
+        words['ribbon'] = (words['ribbon'] or shop['ribbon'])[:sis.BANNER_WORDS['ribbon']]
         if words['line1'] or words['line2']:
             return words, raw.get('background', '')[:600]
         logger.warning(f'AI banner words unreadable (try {attempt + 1}): {answer[:200]}')
@@ -99,10 +102,12 @@ def make_banner(row: SocialImage, key: str) -> bytes:
     row.overlay = words
     prompt = (
         f'A real advertising photograph, shot with a full-frame camera and an 85mm lens. {scene} '
-        f'The upper two thirds of the frame is only a plain, softly lit, out-of-focus wall in deep {words["color"]}, with gentle natural light falloff and nothing on it. '
+        'One continuous real place fills the whole frame: the surface runs back and melts into the background with natural depth and no hard line between them. '
+        'In the upper two thirds that background is far behind, strongly out of focus and falls off into deep warm shadow, so its shapes are only just visible and nothing bright or sharp is there: big letters are printed over it later. '
+        'Never a plain painted wall, a flat single colour, a paper backdrop or a frame split into two colour blocks. '
         + ((f'The {len(inputs)} items from the given photo are the heroes, all of them present, none added or left out,' if len(inputs) > 1 else 'The item from the given photo is the hero,')
            + ' sharp and in focus, at the same place and the same size in the frame as in the given photo, all below the middle, really resting on the surface, with true contact shadows and reflections, '
-             'lit by the same warm light as everything around, with the puja props beside. Keep the design, colours, material and pieces exactly; the angle may change to sit naturally. '
+             'lit by the same warm light as everything around, with the puja props beside. The white around them in the given photo is not part of the scene. Keep the design, colours, material and pieces exactly; the angle may change to sit naturally. '
            if cut else 'The real objects are only in the bottom third of the frame, resting on the surface with true contact shadows. ')
         + 'Slightly uneven, hand-arranged styling, shallow depth of field, real textures, fine film grain. '
           'Not an illustration, not 3D, not a template: no confetti, no light rays, no glow or halo, no floating objects, no mirrored corners, no border or frame around the picture. ' + sis.NO_TEXT)
