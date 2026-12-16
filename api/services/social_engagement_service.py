@@ -156,6 +156,50 @@ def list_comments(platform: str = 'all', status: str = 'all', posts: int = 10) -
     return {'comments': comments, 'errors': errors}
 
 
+def story_media(post: SocialPost) -> list[dict]:
+    """A story's photos or video as they are on Instagram, or else on Facebook; our own
+    uploads are deleted once it is out. Empty after a day, when the story itself is gone."""
+    if not post.published_at or post.published_at < timezone.now() - timedelta(hours=24):
+        return []
+    key = f'social_story_media:{post.pk}'
+    if (found := cache.get(key)) is not None:
+        return found
+    page_id, token = _credentials()
+    ids = {p: [str(i) for i in r.get('ids') or []] for p in (IG, FB) if (r := (post.results or {}).get(p) or {}).get('status') == 'ok'}
+    found = []
+    for platform, read in ((IG, _ig_story_media), (FB, _fb_story_media)):
+        if found or not ids.get(platform):
+            continue
+        try:
+            found = [m for m in read(page_id, token, ids[platform]) if m['url']]
+        except Exception as e:
+            logger.warning(f'Story {post.pk}: could not be read from {platform}: {e}')
+    cache.set(key, found, 600 if found else 60)
+    return found
+
+
+def _ig_story_media(page_id: str, token: str, ids: list[str]) -> list[dict]:
+    out = []
+    for i in ids:
+        m = _get(i, token, fields='media_type,media_url,thumbnail_url')
+        video = m.get('media_type') == 'VIDEO'
+        out.append({'url': m.get('media_url'), 'video': video, 'poster': m.get('thumbnail_url') if video else None})
+    return out
+
+
+def _fb_story_media(page_id: str, token: str, ids: list[str]) -> list[dict]:
+    live = {str(s.get('post_id')): s for s in _get(f'{page_id}/stories', token, fields='post_id,media_id,media_type', limit=100).get('data', [])}
+    out = []
+    for s in (live[i] for i in ids if i in live):
+        if str(s.get('media_type')).lower() == 'video':
+            m = _get(s['media_id'], token, fields='source,picture')
+            out.append({'url': m.get('source'), 'video': True, 'poster': m.get('picture')})
+        else:
+            sizes = _get(s['media_id'], token, fields='images').get('images') or [{}]
+            out.append({'url': sizes[0].get('source'), 'video': False, 'poster': None})
+    return out
+
+
 def post_comments(platform: str, post_id: str) -> list[dict]:
     """The comments of one post, newest first."""
     page_id, token = _credentials()

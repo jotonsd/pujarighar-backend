@@ -5,7 +5,7 @@ from datetime import date
 from rest_framework.decorators import api_view, permission_classes
 from rest_framework.permissions import IsAuthenticated
 
-from api.models import SocialTemplate
+from api.models import SocialPost, SocialTemplate
 from api.permissions import has_permission
 from api.services import social_engagement_service as ses
 from api.services.social_post_service import MetaError
@@ -93,6 +93,16 @@ def delete_social_comment(request, platform, comment_id):
         return err
     logger.info(f'{request.user.email} deleted {platform} comment {comment_id}')
     return ApiResponse(message='Deleted', data={'id': comment_id})
+
+
+@api_view(['GET'])
+@permission_classes([IsAuthenticated, has_permission('social_posts', 'view')])
+def social_story_media(request, pk):
+    post = SocialPost.objects.filter(pk=pk, post_type=SocialPost.TYPE_STORY).first()
+    if not post:
+        return _error('Not found', 'স্টোরিটি পাওয়া যায়নি', 404)
+    data, err = _meta(ses.story_media, post)
+    return err or ApiResponse(message='Story', data=data)
 
 
 @api_view(['GET'])
