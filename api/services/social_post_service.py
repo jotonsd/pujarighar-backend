@@ -21,7 +21,8 @@ Instagram (only accepts a public JPEG URL — it downloads the photo itself)
 Photos with music: neither API takes a song with a photo, so the browser turns
 them into one MP4, which goes out instead (Facebook: /{page}/videos or
 /{page}/video_stories, Instagram: a Reel or a story). It is kept under
-media/social_posts/ only until it is out, like uploaded photos.
+media/social_posts/ only until it is out, like uploaded photos. When a platform
+refuses it, it stays up to RETRY_FOR so the admin can try again.
 
 Scheduling: Meta can't schedule Stories or anything on Instagram, so all
 scheduling is done here — run_due_posts() is called every minute by the
@@ -61,6 +62,8 @@ _IG_MAX_RATIO = 1.91
 # A post stuck in PUBLISHING this long was interrupted (server restart
 # mid-publish) — surfaced as failed instead of spinning forever.
 _STUCK_AFTER = timedelta(minutes=15)
+# Uploads of a post that failed somewhere are kept this long, for another try.
+RETRY_FOR = timedelta(hours=24)
 
 FB = SocialPost.PLATFORM_FACEBOOK
 IG = SocialPost.PLATFORM_INSTAGRAM
@@ -382,36 +385,68 @@ def _delete_uploads(post: SocialPost) -> None:
         post.save(update_fields=['images', 'updated_at'])
 
 
+def _settled(post: SocialPost, platform: str) -> bool:
+    """Out already (or removed again by the admin): never send it there twice."""
+    return ((post.results or {}).get(platform) or {}).get('status') in ('ok', 'deleted')
+
+
+def can_retry(post: SocialPost) -> bool:
+    """It failed somewhere, and everything it was made of is still here."""
+    if post.status not in (SocialPost.STATUS_PARTIAL, SocialPost.STATUS_FAILED) or all(_settled(post, p) for p in post.platforms):
+        return False
+    return all(i.get('source') == 'product' or (i.get('path') and default_storage.exists(i['path'])) for i in post.images)
+
+
+def _send(post: SocialPost, platform: str, photos: list[bytes], video: str) -> dict:
+    def go():
+        return _VIDEO_PUBLISHERS[platform](post, video) if video else _PUBLISHERS[platform](post, photos)
+    try:
+        return go()
+    except MetaError as e:
+        # Meta's own passing trouble ("There was a problem uploading your video. Please try again.").
+        # Only a video: of several photos some may be out already.
+        if not video or 'try again' not in str(e).lower():
+            raise
+        logger.warning(f'Social post {post.id} → {platform}: {e} Trying once more.')
+        time.sleep(5)
+        return go()
+
+
 def publish(post: SocialPost) -> None:
-    """Publishes a post already claimed as PUBLISHING to each platform,
+    """Publishes a post already claimed as PUBLISHING to each platform it isn't on yet,
     independently — one failing doesn't stop the other."""
     results = dict(post.results or {})
+    todo = [p for p in post.platforms if not _settled(post, p)]
     video = video_of(post)
     try:
         photos = [] if video else _read_images(post)
     except Exception as e:
         logger.error(f'Social post {post.id}: reading photos failed: {e}', exc_info=True)
         photos = None
-        for platform in post.platforms:
+        for platform in todo:
             results[platform] = {'status': 'failed', 'error': f'Could not read the photos: {e}'}
 
     if photos is not None:
-        for platform in post.platforms:
+        for platform in todo:
             try:
-                results[platform] = _VIDEO_PUBLISHERS[platform](post, video) if video else _PUBLISHERS[platform](post, photos)
+                results[platform] = _send(post, platform, photos, video)
             except MetaError as e:
                 results[platform] = {'status': 'failed', 'error': str(e)}
             except Exception as e:
                 logger.error(f'Social post {post.id} → {platform} failed: {e}', exc_info=True)
                 results[platform] = {'status': 'failed', 'error': f'Could not reach {platform.title()}: {e}'}
+            # At once: if the server stops now, a later try must know this one is out.
+            post.results = results
+            post.save(update_fields=['results', 'updated_at'])
 
-    ok = [p for p in post.platforms if results.get(p, {}).get('status') == 'ok']
     post.results = results
-    post.status = (SocialPost.STATUS_PUBLISHED if len(ok) == len(post.platforms)
+    ok = any(results.get(p, {}).get('status') == 'ok' for p in post.platforms)
+    post.status = (SocialPost.STATUS_PUBLISHED if all(_settled(post, p) for p in post.platforms)
                    else SocialPost.STATUS_PARTIAL if ok else SocialPost.STATUS_FAILED)
-    post.published_at = timezone.now() if ok else None
+    post.published_at = (post.published_at or timezone.now()) if ok else None
     post.save(update_fields=['results', 'status', 'published_at', 'updated_at'])
-    _delete_uploads(post)
+    if post.status == SocialPost.STATUS_PUBLISHED:
+        _delete_uploads(post)
     logger.info(f'Social post {post.id} {post.status}: {results}')
 
 
@@ -429,9 +464,18 @@ def run_due_posts() -> None:
     UPDATE, so concurrent callers (several workers' heartbeat threads, the
     immediate-post thread) never publish the same post twice."""
     now = timezone.now()
-    SocialPost.objects.filter(
-        status=SocialPost.STATUS_PUBLISHING, updated_at__lt=now - _STUCK_AFTER,
-    ).update(status=SocialPost.STATUS_FAILED, results={'error': 'Publishing was interrupted (server restart). Please post again.'})
+    for post in SocialPost.objects.filter(status=SocialPost.STATUS_PUBLISHING, updated_at__lt=now - _STUCK_AFTER):
+        out = any((post.results.get(p) or {}).get('status') == 'ok' for p in post.platforms)
+        SocialPost.objects.filter(pk=post.pk, status=SocialPost.STATUS_PUBLISHING, updated_at=post.updated_at).update(
+            status=SocialPost.STATUS_PARTIAL if out else SocialPost.STATUS_FAILED, updated_at=now,
+            published_at=post.published_at or (now if out else None),
+            results={**post.results, 'error': 'পোস্ট করার মাঝপথে সার্ভার বন্ধ হয়েছিল। আবার চেষ্টার আগে পেজে দেখে নিন পোস্টটি হয়ে গেছে কি না।'})
+    # Nobody tried again in time: the uploads go.
+    for post in SocialPost.objects.filter(
+        status__in=[SocialPost.STATUS_PARTIAL, SocialPost.STATUS_FAILED, SocialPost.STATUS_DELETED],
+        updated_at__lt=now - RETRY_FOR, updated_at__gt=now - RETRY_FOR - timedelta(days=7), images__contains=[{'source': 'upload'}],
+    ):
+        _delete_uploads(post)
 
     due_ids = list(SocialPost.objects.filter(
         status=SocialPost.STATUS_SCHEDULED, scheduled_at__lte=now,
@@ -451,13 +495,30 @@ def run_due_posts() -> None:
             publish(post)
 
 
+def retry(post: SocialPost) -> bool:
+    """Send it again, only to where it failed. False when it can't be, or is already going out."""
+    if not can_retry(post):
+        return False
+    results = {p: post.results[p] for p in post.platforms if _settled(post, p)}
+    if not SocialPost.objects.filter(pk=post.pk, status=post.status, updated_at=post.updated_at).update(
+            status=SocialPost.STATUS_PUBLISHING, results=results, updated_at=timezone.now()):
+        return False
+    post.refresh_from_db()
+    _in_background(publish, post)
+    return True
+
+
 def publish_soon() -> None:
     """Kick the dispatcher in the background right away (for "post now"),
     instead of waiting up to a minute for the heartbeat."""
+    _in_background(run_due_posts)
+
+
+def _in_background(work, *args) -> None:
     def _run():
         try:
             close_old_connections()
-            run_due_posts()
+            work(*args)
         except Exception as e:
             logger.error(f'Social post dispatch failed: {e}', exc_info=True)
         finally:

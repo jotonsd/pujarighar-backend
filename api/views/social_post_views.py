@@ -50,6 +50,7 @@ def _serialize(p: SocialPost) -> dict:
         'published_at': p.published_at.isoformat() if p.published_at else None,
         'posted_by':    p.posted_by.email if p.posted_by else None,
         'created_at':   p.created_at.isoformat(),
+        'can_retry':    sps.can_retry(p),
     }
 
 
@@ -243,6 +244,19 @@ def cancel_social_post(request, pk):
             item['url'] = ''
     post.save(update_fields=['images', 'updated_at'])
     return ApiResponse(message='Cancelled', data=_serialize(post))
+
+
+@api_view(['POST'])
+@permission_classes([IsAuthenticated, has_permission('social_posts', 'create')])
+def retry_social_post(request, pk):
+    """Send a failed post again, only to the platforms it isn't on."""
+    post = SocialPost.objects.filter(pk=pk).first()
+    if not post:
+        return _error('Not found', 'পোস্টটি পাওয়া যায়নি', 404)
+    if not sps.retry(post):
+        return _error('Cannot retry', 'পোস্টটি আবার পাঠানো যাচ্ছে না: এটি এখনই যাচ্ছে, অথবা ছবি/ভিডিও আর সার্ভারে নেই')
+    logger.info(f'Social post {post.id} sent again by {request.user.email}')
+    return ApiResponse(message='Publishing', data=_serialize(post))
 
 
 @api_view(['POST'])
