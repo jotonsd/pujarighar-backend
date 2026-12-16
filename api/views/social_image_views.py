@@ -68,8 +68,8 @@ def generate_social_image(request):
     if not SiteSetting.get().agnes_api_key:
         return _error('Not set up', 'সেটিংস → এআই সহায়তা থেকে Agnes API কী দিন')
     style, ratio = d.get('style'), d.get('ratio') or '1:1'
-    if style in (sis.BANNER, 'OFFER'):  # the older kinds of offer picture
-        style = sis.POSTER
+    if style == 'OFFER':  # the older kind of offer picture
+        style = sis.BANNER
     prompt = str(d.get('prompt') or '').strip()[:1000]
     if style not in sis.STYLES or ratio not in sis.RATIOS:
         return _error('Invalid choice', 'ধরন বা সাইজ ঠিক নেই')
@@ -85,8 +85,8 @@ def generate_social_image(request):
         return _error('Write a prompt', 'কী ছবি চান লিখুন, অথবা একটি পণ্য ও ধরন বেছে নিন')
     if SocialImage.objects.filter(created_at__date=timezone.localdate()).count() >= sis.MAX_PER_DAY:
         return _error('Daily limit', f'আজকের সীমা ({sis.MAX_PER_DAY}টি ছবি) শেষ — কাল আবার চেষ্টা করুন', 429)
-    # A poster's words come from its own brief.
-    overlay = sis.clean_overlay({} if style == sis.POSTER else d.get('overlay'))
+    # The words of a poster or banner come from its own brief.
+    overlay = sis.clean_overlay({} if style in (sis.POSTER, sis.BANNER) else d.get('overlay'))
     size = d.get('text_size') if d.get('text_size') in list(TEXT_SIZES) else 'M'
     row = SocialImage.objects.create(
         prompt=prompt, style=style, ratio=ratio, overlay={'text_size': size} if style == sis.POSTER else overlay,

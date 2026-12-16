@@ -303,14 +303,6 @@ def _colours(poster: bytes, ratio: str, look: str) -> dict:
 _LIMITS = {'headline': 60, 'line': 100, 'offer': 60, 'sizes': 80}
 
 
-def _number(value, low: float, high: float, default: float) -> float:
-    try:
-        value = float(value)
-    except (TypeError, ValueError):
-        return default
-    return min(high, max(low, value)) if value == value else default
-
-
 def clean_words(raw) -> dict:
     """The words over a picture, with the size, colour and place of each."""
     raw = raw if isinstance(raw, dict) else {}
@@ -319,10 +311,10 @@ def clean_words(raw) -> dict:
     return {
         'layers': True,
         **{k: str(raw.get(k) or '').strip()[:n] for k, n in _LIMITS.items()},
-        'scale': {k: _number(scale.get(k), .4, 2.5, 1) for k in _LIMITS},
+        'scale': {k: sis.number(scale.get(k), .4, 2.5, 1) for k in _LIMITS},
         'colors': {k: colors[k] if re.fullmatch(r'#[0-9a-fA-F]{6}', str(colors.get(k))) else usual[k] for k in _LIMITS},
-        'y': _number(raw.get('y'), -.3, .9, 0),
-        'shade': _number(raw.get('shade'), 0, .8, .45),
+        'y': sis.number(raw.get('y'), -.3, .9, 0),
+        'shade': sis.number(raw.get('shade'), 0, .8, .45),
     }
 
 

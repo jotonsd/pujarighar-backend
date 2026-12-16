@@ -9,9 +9,8 @@ background and framing. So a picture takes three calls:
 If 1 or 2 fails, step 3 still runs with a plainer prompt or the original photo.
 
 The prompt of these pictures forbids text, since image models misspell Bengali.
-A poster (style POSTER) is the one kind with words in it: see
-social_poster_service. Pictures from before that may have words the browser
-draws over them (style BANNER, or any overlay text).
+An offer banner (social_banner_service) and a poster (social_poster_service) are
+planned as an advert, with words that the browser draws over the picture.
 
 This takes 15-90 seconds, so it runs in a background thread and the page
 polls the row's status. Nothing is posted from here: the admin sends a
@@ -56,7 +55,7 @@ MAX_PHOTOS = 4  # product photos combined in one picture
 RATIOS = ('1:1', '9:16', '16:9')
 
 CUSTOM = 'CUSTOM'
-BANNER = 'BANNER'  # made before POSTER; its words are still drawn in the browser
+BANNER = 'BANNER'  # big 3D offer letters over a photo (social_banner_service)
 POSTER = 'POSTER'  # planned as an advert, with words over it (social_poster_service)
 STYLES = {
     'PUJA_ALTAR': 'on a beautifully decorated Bengali Hindu home puja altar, marigold garlands, lit oil lamps, soft incense smoke, warm golden light',
@@ -69,6 +68,7 @@ STYLES = {
     'DRESS_DEITY':   'worn by a beautiful, dignified Hindu deity idol on a decorated altar, the outfit fitted properly on the idol and clearly visible, respectful devotional mood, flowers and warm light',
     'DRESS_PERSON':  'worn by an adult Bengali fashion model, full outfit clearly visible, modest traditional styling, natural pose, festive puja setting softly blurred behind',
     'DRESS_DISPLAY': 'shown neatly on display without any person: draped or arranged so that the fabric, border and embroidery are clearly visible, elegant setting with a carved temple arch and flower garlands behind, soft light',
+    BANNER:       '',
     POSTER:       '',
     CUSTOM:       '',
 }
@@ -78,7 +78,7 @@ class ImageError(Exception):
     """Shown to the admin as it is."""
 
 
-_NO_TEXT = 'No text, letters, numbers, logos or watermarks anywhere.'
+NO_TEXT = 'No text, letters, numbers, logos or watermarks anywhere.'
 # The shop owner wants this in every picture, whatever its style.
 DECOR = (
     'The background always has Hindu puja decor, real and tasteful: choose what fits this product and scene from a carved temple arch or pillars, '
@@ -129,7 +129,9 @@ def clean_overlay(raw) -> dict:
     }
 
 
-_BANNER_WORDS = {'kicker': 30, 'line1': 26, 'line2': 26, 'left': 14, 'big': 10, 'right': 14, 'ribbon': 36}
+BANNER_WORDS = {'kicker': 30, 'line1': 26, 'line2': 26, 'left': 14, 'big': 10, 'right': 14, 'ribbon': 60}
+# What has its own size: a name, the words above, or "number" (left, big and right together).
+_BANNER_ROWS = ('brand', 'kicker', 'line1', 'line2', 'number', 'ribbon', 'website')
 _VOWEL_SIGNS = {'a': 'া', 'e': 'ে', 'i': 'ি', 'o': 'ো', 'u': 'ু'}
 BANGLA_DIGITS = str.maketrans('০১২৩৪৫৬৭৮৯', '0123456789')
 
@@ -139,14 +141,24 @@ def fix_vowels(text: str) -> str:
     return re.sub(r'(?<=[\u0980-\u09FF])[aeiou](?![A-Za-z])', lambda m: _VOWEL_SIGNS[m[0]], text.strip())
 
 
+def number(value, low: float, high: float, default: float) -> float:
+    try:
+        value = float(value)
+    except (TypeError, ValueError):
+        return default
+    return min(high, max(low, value)) if value == value else default
+
+
 def clean_banner(raw) -> dict:
     raw = raw if isinstance(raw, dict) else {}
-    color = str(raw.get('color') or '')
+    color, scale = str(raw.get('color') or ''), raw.get('scale') if isinstance(raw.get('scale'), dict) else {}
     return {
-        **{k: str(raw.get(k) or '').strip()[:n] for k, n in _BANNER_WORDS.items()},
+        **{k: str(raw.get(k) or '').strip()[:n] for k, n in BANNER_WORDS.items()},
         'color':   color if re.fullmatch(r'#[0-9a-fA-F]{6}', color) else '#C8001B',
         'brand':   bool(raw.get('brand', True)),
         'website': bool(raw.get('website', True)),
+        'scale':   {k: number(scale.get(k), .4, 2.5, 1) for k in _BANNER_ROWS},
+        'y':       number(raw.get('y'), -.3, .9, 0),
     }
 
 
@@ -193,7 +205,7 @@ def sheet(inputs: list[str]) -> str | None:
     return jpeg_uri(sheet)
 
 
-def _place(cuts: list[str], ratio: str, height: float) -> str:
+def place(cuts: list[str], ratio: str, height: float) -> str:
     """The cut-out products together at the bottom of an empty frame of the final shape, using
     `height` of it. The image model keeps the layout of the photo it is given, so this decides
     where the products stand and keeps them clear of the words."""
@@ -304,8 +316,11 @@ def make_picture(row: SocialImage, key: str) -> bytes:
     if row.style == POSTER:
         from api.services.social_poster_service import make_poster  # it uses this module
         return make_poster(row, key)
+    if row.style == BANNER:
+        from api.services.social_banner_service import make_banner
+        return make_banner(row, key)
     inputs = [input_photo(x) for x in photos_of(row)]
-    finish = f'{DECOR} Photorealistic commercial photography, rich detail. {_NO_TEXT}'
+    finish = f'{DECOR} Photorealistic commercial photography, rich detail. {NO_TEXT}'
     if not inputs:
         return draw(key, f'{_plan(key, row, None)}\n\n{finish}', '2K', row.ratio)
     with ThreadPoolExecutor(5) as pool:  # no database use inside these
@@ -313,7 +328,7 @@ def make_picture(row: SocialImage, key: str) -> bytes:
         cuts = [pool.submit(cut_out, key, x) for x in inputs]
         plan, cuts = plan.result(), [c.result() for c in cuts]
     if len(cuts) > 1:
-        cut = _place(cuts, row.ratio, 0.5)
+        cut = place(cuts, row.ratio, 0.5)
         keep = (f'The products are the {len(cuts)} items in the given cut-out photo: all of them together in this one scene, none added or left out, about where they are in that photo. '
                 'Keep the exact design, colours, material and pieces of each, resting naturally on the same surface with true contact shadows, lit by the new scene.')
     else:
