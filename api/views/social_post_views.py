@@ -5,6 +5,7 @@ from uuid import uuid4
 from django.conf import settings
 from django.core.files.storage import default_storage
 from django.http import FileResponse
+from django.db.models.functions import Coalesce
 from django.utils import timezone
 from django.utils.dateparse import parse_datetime
 from rest_framework.decorators import api_view, permission_classes
@@ -81,7 +82,8 @@ def social_connection_info(request):
 @api_view(['GET'])
 @permission_classes([IsAuthenticated, has_permission('social_posts', 'view')])
 def list_social_posts(request):
-    qs = SocialPost.objects.select_related('posted_by').all()
+    # Newest first by the date each card shows, not by when it was written.
+    qs = SocialPost.objects.select_related('posted_by').order_by(Coalesce('published_at', 'scheduled_at').desc(), '-created_at')
     trash = [SocialPost.STATUS_DELETED, SocialPost.STATUS_CANCELLED]
     view = request.query_params.get('view')
     if view == 'trash':

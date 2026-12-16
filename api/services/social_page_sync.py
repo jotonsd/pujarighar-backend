@@ -47,12 +47,11 @@ def sync_page_posts() -> int:
                 changed += 1
                 continue
             when = parse_datetime(item['created_time']).astimezone(dt_timezone.utc)
-            post = SocialPost.objects.create(
+            SocialPost.objects.create(
                 message=item.get('message') or '', platforms=[FB], results={FB: result},
                 images=[{'source': 'facebook', 'video': any(a.get('media_type') == 'video' for a in attached)}] if attached else [],
                 status=SocialPost.STATUS_PUBLISHED, scheduled_at=when, published_at=when,
             )
-            SocialPost.objects.filter(pk=post.pk).update(created_at=when)  # the feed is sorted by it
             changed += 1
     if changed:
         logger.info(f'Social posts: {changed} brought in from the Facebook Page')
