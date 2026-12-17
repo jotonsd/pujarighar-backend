@@ -81,6 +81,7 @@ def _fb_comments(page_id: str, items: list[dict]) -> list[dict]:
                 # withholds commenters' names until the app has Advanced Access.
                 'url': c.get('permalink_url') or post_info['url'],
                 'image': ((c.get('attachment') or {}).get('media') or {}).get('image', {}).get('src'),
+                'author_id': author.get('id') or '',
                 'author': author.get('name') or '',
                 'author_avatar': ((author.get('picture') or {}).get('data') or {}).get('url'),
                 'created_time': c.get('created_time'),

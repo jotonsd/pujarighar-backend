@@ -82,6 +82,11 @@ def _loop() -> None:
             publish_soon()
         except Exception as e:
             logger.warning(f'Social post dispatch failed: {e}')
+        try:
+            from api.services.social_auto_reply_service import run_soon
+            run_soon()
+        except Exception as e:
+            logger.warning(f'Social auto-reply dispatch failed: {e}')
         finally:
             connection.close()
         time.sleep(60 - (time.time() % 60) + 1)  # just after each minute boundary

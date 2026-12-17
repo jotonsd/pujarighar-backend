@@ -1802,6 +1802,62 @@ class SocialTemplate(BaseModel):
         return f'{self.kind}: {self.name}'
 
 
+class SocialAutoReplyConfig(models.Model):
+    """Admin control for automatic replies to Facebook comments (one row).
+    The AI only decides what kind of comment it is; what gets posted is always
+    one of the admin's own `templates` (see social_auto_reply_service)."""
+    enabled         = models.BooleanField(default=False)
+    # Comments older than this are never answered automatically.
+    enabled_at      = models.DateTimeField(null=True, blank=True)
+    delay_minutes   = models.PositiveSmallIntegerField(default=2)
+    reply_questions = models.BooleanField(default=True)
+    reply_location  = models.BooleanField(default=True)
+    reply_praise    = models.BooleanField(default=True)
+    reply_greetings = models.BooleanField(default=True)
+    # {"question": ["..."], "praise": [...], ...}; a missing key uses the built-in wording.
+    templates       = models.JSONField(default=dict, blank=True)
+    # Claimed with a conditional UPDATE, so only one server process checks at a time.
+    last_checked_at = models.DateTimeField(null=True, blank=True)
+    last_error      = models.TextField(blank=True, default='')
+
+    @classmethod
+    def get(cls):
+        return cls.objects.get_or_create(pk=1)[0]
+
+
+class SocialAutoReply(BaseModel):
+    """One Facebook comment the auto-reply has seen, and what came of it.
+    comment_id is unique, which is what stops a second reply to a comment."""
+    STATUS_WAITING = 'WAITING'
+    STATUS_SENDING = 'SENDING'
+    STATUS_REPLIED = 'REPLIED'
+    STATUS_SKIPPED = 'SKIPPED'
+    STATUS_FAILED  = 'FAILED'
+    STATUS_CHOICES = [(s, s.title()) for s in (STATUS_WAITING, STATUS_SENDING, STATUS_REPLIED, STATUS_SKIPPED, STATUS_FAILED)]
+
+    comment_id   = models.CharField(max_length=80, unique=True)
+    post_id      = models.CharField(max_length=80, blank=True)
+    author_id    = models.CharField(max_length=64, blank=True)
+    author       = models.CharField(max_length=200, blank=True)
+    text         = models.TextField(blank=True)
+    url          = models.TextField(blank=True)
+    kind         = models.CharField(max_length=12, blank=True)
+    status       = models.CharField(max_length=10, choices=STATUS_CHOICES, default=STATUS_WAITING)
+    # Why it was skipped (a code the admin panel translates) or Meta's error.
+    reason       = models.TextField(blank=True)
+    reply        = models.TextField(blank=True)
+    commented_at = models.DateTimeField()
+    due_at       = models.DateTimeField()
+    replied_at   = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        ordering = ['-commented_at']
+        indexes = [models.Index(fields=['status', 'due_at'], name='soc_autoreply_due_idx')]
+
+    def __str__(self):
+        return f'{self.status}: {self.text[:40]}'
+
+
 class SocialImage(BaseModel):
     """A picture made by AI on Social Post → AI Media. Made in a background
     thread (api.services.social_image_service), so the page polls `status`.
