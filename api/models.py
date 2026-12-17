@@ -1819,10 +1819,27 @@ class SocialAutoReplyConfig(models.Model):
     # Claimed with a conditional UPDATE, so only one server process checks at a time.
     last_checked_at = models.DateTimeField(null=True, blank=True)
     last_error      = models.TextField(blank=True, default='')
+    # Page webhook that tells us who commented (see social_names_service).
+    webhook_verify_token = models.CharField(max_length=64, blank=True, default='')
+    webhook_app_secret   = models.CharField(max_length=255, blank=True, default='')
+    webhook_last_at      = models.DateTimeField(null=True, blank=True)
+    webhook_last_named   = models.BooleanField(null=True, blank=True)
 
     @classmethod
     def get(cls):
         return cls.objects.get_or_create(pk=1)[0]
+
+
+class SocialCommenter(models.Model):
+    """Who wrote a Facebook comment, as told by the Page webhook: reading the
+    comment itself leaves the name out for people without a role on our app."""
+    comment_key = models.CharField(max_length=40, unique=True)  # last part of the comment id
+    author_id   = models.CharField(max_length=64, blank=True)
+    name        = models.CharField(max_length=200)
+    created_at  = models.DateTimeField(auto_now_add=True)
+
+    def __str__(self):
+        return self.name
 
 
 class SocialAutoReply(BaseModel):

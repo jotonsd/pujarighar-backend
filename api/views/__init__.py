@@ -134,6 +134,7 @@ from .sms_views import (
     list_sms_recipients, send_bulk_sms_view,
 )
 from .support_views import support_chat, support_chat_add_items
+from .social_names_views import social_names, connect_social_names, facebook_page_webhook  # noqa: E402
 from .social_auto_reply_views import social_auto_reply, social_auto_reply_log  # noqa: E402
 from .social_engagement_views import (  # noqa: E402
     list_social_comments, social_story_media, social_post_comments, suggest_comment_replies, reply_social_comment, hide_social_comment, delete_social_comment,

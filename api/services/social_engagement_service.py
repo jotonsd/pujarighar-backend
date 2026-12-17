@@ -20,7 +20,7 @@ import requests
 from django.core.cache import cache
 from django.utils import timezone
 
-from api.models import Product, ProductImage, SiteSetting, SocialPost
+from api.models import Product, ProductImage, SiteSetting, SocialCommenter, SocialPost
 from api.services import social_image_service as sis
 from api.services.social_poster_service import product_sizes
 from api.services.social_post_service import (
@@ -93,7 +93,19 @@ def _fb_comments(page_id: str, items: list[dict]) -> list[dict]:
                 'replied': any(r['from_page'] for r in replies),
                 'post': post_info,
             })
+    _fill_names(out)
     return out
+
+
+def comment_key(comment_id: str) -> str:
+    return (comment_id or '').rsplit('_', 1)[-1][:40]
+
+
+def _fill_names(comments: list[dict]) -> None:
+    """Names Facebook left out here but sent to our webhook (social_names_service)."""
+    nameless = {comment_key(c['id']): c for c in comments if not c['author']}
+    for who in SocialCommenter.objects.filter(comment_key__in=list(nameless)):
+        nameless[who.comment_key].update(author=who.name, author_id=who.author_id)
 
 
 def _ig_comments(me: str, items: list[dict]) -> list[dict]:
