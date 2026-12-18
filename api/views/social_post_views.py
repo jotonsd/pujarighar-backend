@@ -20,7 +20,7 @@ from api.utils.response import ApiResponse
 
 logger = logging.getLogger(__name__)
 
-MAX_PHOTOS_FACEBOOK = 50
+MAX_PHOTOS_FACEBOOK = 80
 MAX_PHOTOS_INSTAGRAM = 10   # Instagram carousel limit
 MAX_HASHTAGS_INSTAGRAM = 30
 MAX_CAPTION_INSTAGRAM = 2200
