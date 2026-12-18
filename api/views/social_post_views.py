@@ -423,8 +423,11 @@ def boost_social_post(request, pk):
         return _error('Invalid budget', 'Budget and days must be numbers')
     if not budget.is_finite() or budget <= 0:
         return _error('Invalid budget', 'Budget must be more than 0')
-    if days < 1 or days > 90:
-        return _error('Invalid duration', 'Duration must be 1-90 days')
+    # days=0: runs continuously until paused or stopped (Meta allows that only with a daily budget).
+    if days == 0 and budget_type != 'DAILY':
+        return _error('Invalid duration', 'Running continuously needs a daily budget')
+    if days < 0 or days > 90:
+        return _error('Invalid duration', 'Duration must be 1-90 days, or continuous')
     targeting = d.get('targeting') or {}
     if not isinstance(targeting, dict):
         return _error('Invalid targeting', 'targeting must be an object')
@@ -453,7 +456,7 @@ def boost_social_post(request, pk):
     if err:
         return err
     logger.info(f'Boost of post {post.id} by {request.user.email}: campaign {campaign_id}, '
-                f'{budget} {account["currency"]} {budget_type} x {days}d')
+                f'{budget} {account["currency"]} {budget_type} x {days or "continuous"}d')
     return ApiResponse(message='Boost created', data={'campaign_id': campaign_id}, status_code=201)
 
 

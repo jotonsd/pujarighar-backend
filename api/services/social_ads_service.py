@@ -402,7 +402,8 @@ def create_boost(*, platform: str, media_id: str, label: str, goal: str, destina
                  budget_type: str, budget: Decimal, currency: str, days: int,
                  targeting: dict, placements: list[str]) -> str:
     """Creates campaign → ad set → creative → ad for a live post and returns
-    the campaign id. On any failure the half-made campaign is deleted again
+    the campaign id. days=0 (daily budget only) runs until it is paused or
+    stopped: the ad set gets no end time. On any failure the half-made campaign is deleted again
     and MetaError is raised."""
     account, token, page_id = _ads_credentials()
     objective, optimization = GOALS[goal]
@@ -428,9 +429,10 @@ def create_boost(*, platform: str, media_id: str, label: str, goal: str, destina
             'bid_strategy': 'LOWEST_COST_WITHOUT_CAP',
             'targeting': _targeting_spec(targeting, placements),
             'start_time': start.isoformat(),
-            'end_time': (start + timedelta(days=days)).isoformat(),
             'status': 'ACTIVE',
         }
+        if days:
+            adset['end_time'] = (start + timedelta(days=days)).isoformat()
         adset['daily_budget' if budget_type == 'DAILY' else 'lifetime_budget'] = to_minor(budget, currency)
         if goal == 'MESSAGES':
             adset['destination_type'] = DESTINATIONS.get(destination, DESTINATIONS['AUTO'])
