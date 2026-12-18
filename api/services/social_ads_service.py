@@ -400,10 +400,12 @@ def estimate_delivery(*, goal: str, targeting: dict, placements: list[str]) -> d
 
 def create_boost(*, platform: str, media_id: str, label: str, goal: str, destination: str,
                  budget_type: str, budget: Decimal, currency: str, days: int,
-                 targeting: dict, placements: list[str]) -> str:
+                 targeting: dict, placements: list[str], hours: tuple[int, int] | None = None) -> str:
     """Creates campaign → ad set → creative → ad for a live post and returns
     the campaign id. days=0 (daily budget only) runs until it is paused or
-    stopped: the ad set gets no end time. On any failure the half-made campaign is deleted again
+    stopped: the ad set gets no end time. hours=(start, end) shows the ad only
+    between those hours every day, in the viewer's time zone; Meta allows that
+    only with a lifetime budget and an end date. On any failure the half-made campaign is deleted again
     and MetaError is raised."""
     account, token, page_id = _ads_credentials()
     objective, optimization = GOALS[goal]
@@ -433,6 +435,12 @@ def create_boost(*, platform: str, media_id: str, label: str, goal: str, destina
         }
         if days:
             adset['end_time'] = (start + timedelta(days=days)).isoformat()
+        if hours:
+            adset['pacing_type'] = ['day_parting']
+            adset['adset_schedule'] = [{
+                'start_minute': hours[0] * 60, 'end_minute': hours[1] * 60,
+                'days': [0, 1, 2, 3, 4, 5, 6], 'timezone_type': 'USER',
+            }]
         adset['daily_budget' if budget_type == 'DAILY' else 'lifetime_budget'] = to_minor(budget, currency)
         if goal == 'MESSAGES':
             adset['destination_type'] = DESTINATIONS.get(destination, DESTINATIONS['AUTO'])

@@ -440,6 +440,18 @@ def boost_social_post(request, pk):
     if age_min < 18 and (targeting.get('interests') or targeting.get('genders') in ([1], [2])):
         return _error('Not allowed by Meta', 'Interest or gender targeting needs minimum age 18 or more')
     placements = [p for p in (d.get('placements') or []) if p in ('facebook', 'instagram')] or ['facebook', 'instagram']
+    # Business hours: {"start": 9, "end": 22} — shown only between those hours each day.
+    hours = None
+    raw_hours = d.get('hours')
+    if raw_hours:
+        try:
+            hours = (int(raw_hours.get('start')), int(raw_hours.get('end')))
+        except (AttributeError, TypeError, ValueError):
+            return _error('Invalid hours', 'Business hours must be numbers')
+        if not (0 <= hours[0] < hours[1] <= 24):
+            return _error('Invalid hours', 'Business hours must be within 0-24, start before end')
+        if budget_type != 'LIFETIME' or days < 1:
+            return _error('Invalid hours', 'Business hours need a total budget and an end date')
 
     account, err = _meta_call(ads.get_account_info)
     if err:
@@ -451,7 +463,7 @@ def boost_social_post(request, pk):
     campaign_id, err = _meta_call(
         ads.create_boost, platform=platform, media_id=str(result['ids'][0]), label=label, goal=goal,
         destination=destination, budget_type=budget_type, budget=budget, currency=account['currency'], days=days,
-        targeting={**targeting, 'age_min': age_min, 'age_max': age_max}, placements=placements,
+        targeting={**targeting, 'age_min': age_min, 'age_max': age_max}, placements=placements, hours=hours,
     )
     if err:
         return err
