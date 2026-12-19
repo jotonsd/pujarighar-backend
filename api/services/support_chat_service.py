@@ -578,8 +578,28 @@ def _find_products_raw(query: str, limit: int = 8, min_price=None, max_price=Non
     return filtered[:limit]
 
 
+# The customer's list shows up to _SEARCH_SHOWN products (5 at a time with a
+# "Show more" button); the model itself only reads the first _SEARCH_FOR_MODEL,
+# which keeps its replies as fast as before.
+_SEARCH_SHOWN = 24
+_SEARCH_FOR_MODEL = 8
+
+
+def _for_model(name: str, result):
+    if name != 'search_products' or not isinstance(result, dict) or len(result.get('products') or []) <= _SEARCH_FOR_MODEL:
+        return result
+    more = len(result['products']) - _SEARCH_FOR_MODEL
+    return {
+        **result,
+        'products': result['products'][:_SEARCH_FOR_MODEL],
+        'more_products_in_list': more,
+        'note': f'The customer sees all {len(result["products"])} matches in the list below (with a Show more '
+                f'button); only the first {_SEARCH_FOR_MODEL} are given here. Do not say these are the only ones.',
+    }
+
+
 def _search_products(query: str, min_price=None, max_price=None) -> dict:
-    products = _find_products(query, min_price=min_price, max_price=max_price)
+    products = _find_products(query, limit=_SEARCH_SHOWN, min_price=min_price, max_price=max_price)
     results = []
     for p in products:
         # AI_CHATBOT is its own order source, distinct from MOBILE_APP/
@@ -1966,7 +1986,7 @@ def answer(message: str, history: list[dict] | None = None, incoming_pending_ord
                 # that's already been created.
                 pending_order = None
                 candidates = []
-            response_parts.append(types.Part.from_function_response(name=fc.name, response=result))
+            response_parts.append(types.Part.from_function_response(name=fc.name, response=_for_model(fc.name, result)))
         contents.append(types.Content(role='user', parts=response_parts))
 
     logger.warning(f'Support chat hit max tool-call loops without a final answer. Calls made: {call_log}')
