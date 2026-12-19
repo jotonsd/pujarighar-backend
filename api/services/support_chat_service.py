@@ -69,7 +69,10 @@ the title as plain text, the customer has no way to open the article otherwise.
 with its own price and in_stock; its top-level price is only the lowest one. For such a product, \
 mention the options that are in stock (with their prices when they differ), never quote the lowest \
 price as if it were every option's price, and say plainly when the option asked for is out of \
-stock. If more_variants is above 0, say there are more options on the product page.
+stock. If more_variants is above 0, say there are more options on the product page. When the \
+customer asks for one option ("sobuj rong er ta", "সাইজ ৬"), search again with the product name \
+plus that option's words: the result then holds only the matching options (other_options_not_asked_for \
+counts the rest), and the list shows just those, with their own photos.
 9. The catalog is written in Bangla. When you call search_products, write the query in the Bangla \
 words a product name would use, whatever language the customer typed in: "gopal winter dress" -> \
 "লাড্ডু গোপাল শীতের পোশাক", "brass lamp" -> "পিতলের প্রদীপ", "crown" -> "মুকুট". Keep every \
@@ -635,6 +638,25 @@ _SEARCH_SHOWN = 24
 _SEARCH_FOR_MODEL = 8
 
 
+def _variant_rows(prod: dict) -> list:
+    rows = []
+    for o in prod['variants']:
+        rows.append({
+            'product_id': prod['product_id'],
+            'variant_id': o['variant_id'],
+            'name_bn': f"{prod['name_bn']} | {o['label_bn']}" if o['label_bn'] else prod['name_bn'],
+            'name_en': f"{prod['name_en']} | {o['label_en']}" if o['label_en'] else prod['name_en'],
+            'price': o['price'],
+            'original_price': o['original_price'],
+            'discount_percent': None,
+            'in_stock': o['in_stock'],
+            'url': f"{prod['url']}?variant={o['variant_id']}" if prod.get('url') else None,
+            'image_url': o.get('image_url') or prod.get('image_url'),
+            'images': o.get('images') or [],
+        })
+    return rows
+
+
 def _for_model(name: str, result):
     if name != 'search_products' or not isinstance(result, dict) or len(result.get('products') or []) <= _SEARCH_FOR_MODEL:
         return result
@@ -669,13 +691,13 @@ def _search_products(query: str, min_price=None, max_price=None) -> dict:
             'product_id': str(p.id),
             'name_bn': p.name_bn,
             'name_en': p.name_en,
-            'price': str(effective),
-            'original_price': str(original) if discount_percent else None,
+            'price': _taka(effective),
+            'original_price': _taka(original) if discount_percent else None,
             'discount_percent': discount_percent,
             'in_stock': p.stock_on_hand > 0,
             'url': f'/products/{p.slug}' if p.slug else None,
             'image_url': f'{django_settings.BACKEND_URL}{first_image.image.url}' if first_image else None,
-            **_variant_options(p),
+            **_variant_options(p, query),
         })
     return {'products': results, 'count': len(results)}
 
@@ -683,26 +705,69 @@ def _search_products(query: str, min_price=None, max_price=None) -> dict:
 _MAX_VARIANT_OPTIONS = 15
 
 
-def _variant_options(product) -> dict:
-    """Each color/size option with its OWN price and stock. Without this the
-    model only saw one product-level price (the cheapest variant's) and one
-    in-stock flag, so it quoted that price for every size and could not say
-    which colors or sizes exist or are sold out."""
+def _taka(value) -> str:
+    """Whole taka, rounded up, as every order total and invoice is (see
+    order_pricing.ceil_taka). A discounted ৳324 x 0.9 was reaching the
+    customer as "২৯১.৬০ টাকা" while the order would then charge ৳292."""
+    from api.services.order_pricing import ceil_taka
+    return str(ceil_taka(value))
+
+
+def _variant_photos(product, variant, product_images: list) -> list:
+    """Every photo of this variant's color (several when the product has more
+    than one photo tagged with that color), else the product's untagged
+    photos, else its first photo. Absolute URLs, at most 6."""
+    visual_type_id = product.visual_attribute_type_id
+    own = None
+    if visual_type_id:
+        own = next((av.attribute_value for av in variant.attribute_values.all()
+                    if av.attribute_value.attribute_type_id == visual_type_id), None)
+    picked = [img for img in product_images if own and img.visual_value_id == own.id]
+    if not picked:
+        picked = [img for img in product_images if not img.visual_value_id] or product_images[:1]
+    return [f'{django_settings.BACKEND_URL}{img.image.url}' for img in picked[:6]]
+
+
+def _variant_options(product, query: str = '') -> dict:
+    """Each color/size option with its OWN price, stock and photos. Without
+    this the model only saw one product-level price (the cheapest variant's)
+    and one in-stock flag, so it quoted that price for every size and could
+    not say which colors or sizes exist or are sold out.
+
+    When the query names an option ("sobuj", "সবুজ", "size 6"), only the
+    matching options are returned, so "show me the green one" shows the green
+    one, not every color again."""
     variants = _active_variants(product)
     if len(variants) < 2:
         return {}
     product._channel = 'AI_CHATBOT'
+    hidden = 0
+    if query:
+        query_words = _variant_words(query) | _variant_words(avro.parse(query))
+        hits = [
+            (sum(1 for bn, en in _variant_values(v) if (bn and bn <= query_words) or (en and en <= query_words)), v)
+            for v in variants
+        ]
+        best = max(h for h, _ in hits)
+        if best > 0:
+            matching = [v for h, v in hits if h == best]
+            hidden = len(variants) - len(matching)
+            variants = matching
     options = []
+    product_images = list(product.images.all())
     for v in variants[:_MAX_VARIANT_OPTIONS]:
         v.product = product  # the same instance, so the AI_CHATBOT channel's discount applies
         effective, base = v.effective_price, v.original_price
+        photos = _variant_photos(product, v, product_images)
         options.append({
             'variant_id': str(v.id),
             'label_bn': _variant_label(v, True),
             'label_en': _variant_label(v, False),
-            'price': str(effective),
-            'original_price': str(base) if effective < base else None,
+            'price': _taka(effective),
+            'original_price': _taka(base) if effective < base else None,
             'in_stock': v.stock_on_hand > 0,
+            'image_url': photos[0] if photos else None,
+            'images': photos,
         })
     prices = {o['price'] for o in options}
     return {
@@ -710,6 +775,7 @@ def _variant_options(product) -> dict:
         'price_note': 'Lowest price among the variants; see variants for each one.' if len(prices) > 1 else None,
         'variants': options,
         'more_variants': max(0, len(variants) - _MAX_VARIANT_OPTIONS),
+        'other_options_not_asked_for': hidden,
     }
 
 
@@ -740,8 +806,8 @@ def _get_current_discounts(limit: int = 10) -> dict:
             'product_id': str(p.id),
             'name_bn': p.name_bn,
             'name_en': p.name_en,
-            'price': str(effective),
-            'original_price': str(original),
+            'price': _taka(effective),
+            'original_price': _taka(original),
             'discount_percent': discount_percent,
             'in_stock': p.stock_on_hand > 0,
             'url': f'/products/{p.slug}' if p.slug else None,
@@ -848,8 +914,8 @@ def _serialize_candidate(p) -> dict:
         'variant_id': None,
         'name_bn': p.name_bn,
         'name_en': p.name_en,
-        'price': str(effective),
-        'original_price': str(original) if discount_percent else None,
+        'price': _taka(effective),
+        'original_price': _taka(original) if discount_percent else None,
         'discount_percent': discount_percent,
         'in_stock': p.stock_on_hand > 0,
         'image_url': f'{django_settings.BACKEND_URL}{first_image.image.url}' if first_image else None,
@@ -977,8 +1043,8 @@ def _serialize_variant_candidate(product, variant, product_images: list) -> dict
         'variant_id': str(variant.id),
         'name_bn': f'{product.name_bn} | {label_bn}' if label_bn else product.name_bn,
         'name_en': f'{product.name_en} | {label_en}' if label_en else product.name_en,
-        'price': str(effective),
-        'original_price': str(base) if discount_percent else None,
+        'price': _taka(effective),
+        'original_price': _taka(base) if discount_percent else None,
         'discount_percent': discount_percent,
         'in_stock': variant.stock_on_hand > 0,
         'image_url': f'{django_settings.BACKEND_URL}{image_url}' if image_url else None,
@@ -2000,6 +2066,13 @@ def answer(message: str, history: list[dict] | None = None, incoming_pending_ord
                 seen_urls = set()
                 shown_products = []
                 for prod in result.get('products', []):
+                    if prod.get('variants'):
+                        # One row per color/size, each with its own photo,
+                        # price and stock — the reply text names every option,
+                        # so the list must show every option too (it showed
+                        # one row for the whole product before).
+                        shown_products.extend(_variant_rows(prod))
+                        continue
                     image_url = prod.get('image_url')
                     # Only skip a product when it's a REPEAT of an image
                     # already shown (e.g. several variants sharing one
