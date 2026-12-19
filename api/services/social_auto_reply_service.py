@@ -148,6 +148,27 @@ def find_greeting(text: str) -> tuple[str, str]:
     return found, rest
 
 
+# A comment made ONLY of these words is a price question ("pp", "Pp plz",
+# "Price plz.", "dam koto vai", "প্রাইস কত"). It gets the same Bangla reply as
+# "price koto" without asking the AI, which sometimes read "pp" as unclear or
+# "Price plz" as English.
+_PRICE_WORDS = re.compile(
+    r'p+|p\.?p|pp+|price|prices|prise|prize|prc|rate|dam|daam|dham|koto|kto|much|'
+    r'দাম|কত|কতো|প্রাইস|প্রাইজ|পিপি|রেট')
+_PRICE_FILLER = re.compile(
+    r'pl+[sz]+e*|pl[sz]+|please|plz+|pls+|vai+|bhai+|bhaiya|dada|da|di|didi|apu|sir|mam|maam|'
+    r'how|what|is|the|this|it|of|er|ta|eta|etar|eitar|eita|ki|kto|taka|tk|janaben|janan|bolen|bolben|den|din|'
+    r'প্লিজ|ভাই|দাদা|দিদি|আপু|এর|টা|এটা|এটার|কি|কী|টাকা|জানাবেন|জানান|বলেন|বলবেন|দিন|দেন')
+
+
+def is_price_ask(text: str) -> bool:
+    words = re.sub(r'[^\wঀ-৿]+', ' ', _norm(text)).split()
+    if not words or len(words) > 6:
+        return False
+    return (all(_PRICE_WORDS.fullmatch(w) or _PRICE_FILLER.fullmatch(w) for w in words)
+            and any(_PRICE_WORDS.fullmatch(w) for w in words))
+
+
 def classify(text: str, post_text: str, ask) -> tuple[str, str]:
     """(kind, language 'bn'|'en'). `ask` sends a question to the AI; the plain
     cases (only a greeting, only happy emojis) don't need it."""
@@ -159,6 +180,8 @@ def classify(text: str, post_text: str, ask) -> tuple[str, str]:
         return PRAISE, 'bn'
     if not symbols:
         return OTHER, 'bn'  # a sticker, a photo or just "."
+    if is_price_ask(rest):
+        return QUESTION, 'bn'
 
     answer = ask('\n'.join(x for x in [
         'You sort comments left on the Facebook Page of PujariGhar, a Bangladeshi online shop for Hindu puja goods.',
