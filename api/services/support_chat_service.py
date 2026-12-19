@@ -1,4 +1,5 @@
 import hashlib
+import json
 import logging
 import re
 from datetime import timedelta
@@ -63,7 +64,12 @@ as picture cards BELOW your reply — never say "above" or "উপরে" when r
 already show that.
 7. When search_blog_posts finds results, ALWAYS write each title as a markdown link using the \
 url field it returned, e.g. "[পূজার নিয়মাবলী](https://example.com/blog/slug)" — never just write \
-the title as plain text, the customer has no way to open the article otherwise."""
+the title as plain text, the customer has no way to open the article otherwise.
+8. A search_products result with has_variants lists every color/size option in `variants`, each \
+with its own price and in_stock; its top-level price is only the lowest one. For such a product, \
+mention the options that are in stock (with their prices when they differ), never quote the lowest \
+price as if it were every option's price, and say plainly when the option asked for is out of \
+stock. If more_variants is above 0, say there are more options on the product page."""
 
 _ORDERING_INSTRUCTION = """
 
@@ -125,7 +131,17 @@ sequence from step 1 once you get it.
 7. If the customer asks to see their order/cart/summary again — e.g. after asking about \
 something unrelated in between — call show_order_summary instead of describing the items \
 yourself in text. The app only redraws the order card on turns where an order tool actually \
-runs, so without this the card just wouldn't reappear even though you're talking about it."""
+runs, so without this the card just wouldn't reappear even though you're talking about it.
+8. Payment: every order you place is Cash on Delivery. Never offer or promise card, bKash, Nagad \
+or any other online payment, and never take payment details in the chat. When create_order succeeds \
+and returns a bangla_qr_payment_link, tell the customer their order number, that it will be paid \
+on delivery, and that IF they prefer to pay in advance they can pay with Bangla QR at that link \
+and upload the payment receipt there. It is optional. Write the link as a plain URL on its own \
+line, never inside markdown brackets. If no link is returned, only mention Cash on Delivery. If the \
+customer asks to pay online before ordering, explain that orders here are Cash on Delivery and that \
+an optional Bangla QR payment link is sent right after the order is placed.
+9. When the customer picks a color/size option of a product with variants, pass the product \
+name together with that option's words (e.g. "<product> লাল 6") to add_order_item/propose_order."""
 
 
 def _word_set(text: str) -> set:
@@ -220,6 +236,54 @@ def _within_price(p, min_price, max_price) -> bool:
 
 
 def _find_products(query: str, limit: int = 8, min_price=None, max_price=None) -> list:
+    """Product search for every tool, plus two fixes for products that share
+    one name under different SKUs (duplicate listings or batches):
+    - a SKU in the query picks that exact product, so an option labelled
+      with its SKU can always be chosen, even by typing it on WhatsApp;
+    - same-name, same-price duplicates collapse into one (the in-stock one),
+      since they are the same thing to the customer. Asking "which one?"
+      between two identically named options was a question nobody could
+      answer, and the AI kept asking it."""
+    by_sku = _product_by_sku(query)
+    if by_sku is not None:
+        return [by_sku] if _within_price(by_sku, min_price, max_price) else []
+    found = _find_products_raw(query, limit=max(limit, 8), min_price=min_price, max_price=max_price)
+    return _collapse_same_name(found)[:limit]
+
+
+_PRODUCT_PREFETCH = ('images', 'variants__attribute_values__attribute_value__attribute_type')
+
+
+def _product_by_sku(query: str):
+    tokens = {t for t in re.split(r'[\s|,;:()\[\]]+', query or '') if len(t) >= 3}
+    if not tokens:
+        return None
+    q = Q()
+    for t in tokens:
+        q |= Q(sku__iexact=t)
+    found = list(Product.objects.filter(is_active=True).filter(q)
+                 .select_related('category').prefetch_related(*_PRODUCT_PREFETCH)[:2])
+    return found[0] if len(found) == 1 else None
+
+
+def _name_key(p) -> tuple:
+    return (re.sub(r'\s+', ' ', p.name_bn or '').strip().lower(), re.sub(r'\s+', ' ', p.name_en or '').strip().lower())
+
+
+def _collapse_same_name(products: list) -> list:
+    out, kept = [], {}
+    for p in products:
+        p._channel = 'AI_CHATBOT'
+        key = (_name_key(p), p.effective_price, len(_active_variants(p)) > 1)
+        if key not in kept:
+            kept[key] = len(out)
+            out.append(p)
+        elif out[kept[key]].stock_on_hand <= 0 < p.stock_on_hand:
+            out[kept[key]] = p  # offer the listing that can actually be sold
+    return out
+
+
+def _find_products_raw(query: str, limit: int = 8, min_price=None, max_price=None) -> list:
     # Product names here are often long/compound (e.g. "পিতলের গণেশ ঠাকুর – ৫
     # ইঞ্চি | ১০০০ গ্রাম" — material + subject + size + weight all in one
     # field), so a literal substring match on the FULL query string misses
@@ -541,8 +605,42 @@ def _search_products(query: str, min_price=None, max_price=None) -> dict:
             'in_stock': p.stock_on_hand > 0,
             'url': f'/products/{p.slug}' if p.slug else None,
             'image_url': f'{django_settings.BACKEND_URL}{first_image.image.url}' if first_image else None,
+            **_variant_options(p),
         })
     return {'products': results, 'count': len(results)}
+
+
+_MAX_VARIANT_OPTIONS = 15
+
+
+def _variant_options(product) -> dict:
+    """Each color/size option with its OWN price and stock. Without this the
+    model only saw one product-level price (the cheapest variant's) and one
+    in-stock flag, so it quoted that price for every size and could not say
+    which colors or sizes exist or are sold out."""
+    variants = _active_variants(product)
+    if len(variants) < 2:
+        return {}
+    product._channel = 'AI_CHATBOT'
+    options = []
+    for v in variants[:_MAX_VARIANT_OPTIONS]:
+        v.product = product  # the same instance, so the AI_CHATBOT channel's discount applies
+        effective, base = v.effective_price, v.original_price
+        options.append({
+            'variant_id': str(v.id),
+            'label_bn': _variant_label(v, True),
+            'label_en': _variant_label(v, False),
+            'price': str(effective),
+            'original_price': str(base) if effective < base else None,
+            'in_stock': v.stock_on_hand > 0,
+        })
+    prices = {o['price'] for o in options}
+    return {
+        'has_variants': True,
+        'price_note': 'Lowest price among the variants; see variants for each one.' if len(prices) > 1 else None,
+        'variants': options,
+        'more_variants': max(0, len(variants) - _MAX_VARIANT_OPTIONS),
+    }
 
 
 def _get_current_discounts(limit: int = 10) -> dict:
@@ -649,6 +747,23 @@ def _get_contact_info() -> dict:
 _DHAKA_DISTRICTS = {'dhaka', 'ঢাকা'}
 
 
+def _serialize_candidates(products: list) -> list:
+    """Options to pick from. Products that still share a name here differ in
+    price (see _collapse_same_name), so each gets its price and SKU in the
+    name: clicking or typing that text resolves to that one product."""
+    counts = {}
+    for p in products:
+        counts[_name_key(p)] = counts.get(_name_key(p), 0) + 1
+    out = []
+    for p in products:
+        c = _serialize_candidate(p)
+        if counts[_name_key(p)] > 1:
+            c['name_bn'] = f'{c["name_bn"]} | ৳{c["price"]} | SKU: {p.sku}'
+            c['name_en'] = f'{c["name_en"]} | ৳{c["price"]} | SKU: {p.sku}'
+        out.append(c)
+    return out
+
+
 def _serialize_candidate(p) -> dict:
     p._channel = 'AI_CHATBOT'
     original = p.original_price
@@ -679,17 +794,34 @@ def _active_variants(product) -> list:
     return [v for v in product.variants.all() if v.is_active]
 
 
-def _variant_label_word_sets(variant) -> tuple:
-    # bn/en kept SEPARATE (not unioned into one set) — a query written
-    # purely in one language (e.g. English "...Red") would otherwise never
-    # satisfy a combined bn+en subset check, since the label's bn words
-    # ("লাল") are never going to appear in an English query at all.
-    return _word_set(variant.label(True)), _word_set(variant.label(False))
+_BN_DIGITS = str.maketrans('০১২৩৪৫৬৭৮৯', '0123456789')
+
+
+def _variant_words(text: str) -> set:
+    return {w for w in _word_set((text or '').translate(_BN_DIGITS)) if w}
+
+
+def _variant_values(variant) -> list:
+    """(bn words, en words) for each attribute value of the variant, e.g. a
+    "Red, 6" variant gives [({'লাল'}, {'red'}), ({'6'}, {'6'})]. Reads the
+    prefetched attribute values (no query per variant)."""
+    return [
+        (_variant_words(av.attribute_value.value_bn), _variant_words(av.attribute_value.value_en))
+        for av in variant.attribute_values.all()
+    ]
+
+
+def _variant_label(variant, is_bn: bool) -> str:
+    """Same text as ProductVariant.label(), from the prefetched values."""
+    values = sorted(variant.attribute_values.all(), key=lambda av: av.attribute_value.attribute_type.code)
+    return ', '.join(av.attribute_value.label(is_bn) for av in values)
 
 
 def _resolve_variant_for_query(product, query: str, active_variants: list):
     """Decides which ProductVariant (if any) a free-text product_query
-    refers to. Returns (variant_or_None, ambiguous: bool):
+    refers to. Returns (variant_or_None, ambiguous: bool, options: list),
+    options being the variants to offer when ambiguous (narrowed by any
+    color/size words the customer did give, in-stock first):
     - (None, False): product has no variants (or exactly one) — use it
       directly, product-level price/stock is correct as-is.
     - (variant, False): exactly one variant's full label (e.g. "Gold, 6"),
@@ -700,16 +832,35 @@ def _resolve_variant_for_query(product, query: str, active_variants: list):
       clearly pick one — caller must disambiguate, never guess (that's the
       actual bug being fixed: silently defaulting to the cheapest variant)."""
     if len(active_variants) <= 1:
-        return (active_variants[0] if active_variants else None), False
-    query_words = _word_set(query)
-    matches = []
+        return (active_variants[0] if active_variants else None), False, []
+    # Banglish ("lal", "holud") and Bangla digits ("সাইজ ৬") must match a
+    # label stored as "লাল" / "6", so the query is compared in every form.
+    query_words = _variant_words(query) | _variant_words(avro.parse(query))
+    scored = []
     for v in active_variants:
-        bn_words, en_words = _variant_label_word_sets(v)
-        if (bn_words and bn_words <= query_words) or (en_words and en_words <= query_words):
-            matches.append(v)
-    if len(matches) == 1:
-        return matches[0], False
-    return None, True
+        values = _variant_values(v)
+        hit = sum(
+            1 for bn_words, en_words in values
+            if (bn_words and bn_words <= query_words) or (en_words and en_words <= query_words)
+        )
+        scored.append((hit, len(values), v))
+    full = [v for hit, total, v in scored if total and hit == total]
+    if len(full) == 1:
+        return full[0], False, []
+    best = max(hit for hit, _, _ in scored)
+    if full:
+        narrowed = full
+    elif best > 0:
+        # A partial pick: "লাল" on a color × size product leaves only the red
+        # sizes to choose from, not every variant of the product again.
+        narrowed = [v for hit, _, v in scored if hit == best]
+        if len(narrowed) == 1:
+            return narrowed[0], False, []
+    else:
+        narrowed = list(active_variants)
+    # In-stock options first; a customer rarely wants the sold-out one.
+    narrowed.sort(key=lambda v: v.stock_on_hand <= 0)
+    return None, True, narrowed
 
 
 def _variant_image_url(product, variant, product_images: list) -> str | None:
@@ -742,13 +893,14 @@ def _serialize_variant_candidate(product, variant, product_images: list) -> dict
     # (the label's own words are now guaranteed present in the query),
     # instead of bouncing back into the same disambiguation forever.
     product._channel = 'AI_CHATBOT'
+    variant.product = product  # the same instance, so the AI_CHATBOT channel's discount applies
     base = variant.price_override if variant.price_override is not None else product.unit_price
     effective = variant.effective_price
     discount_percent = None
     if base > 0 and effective < base:
         discount_percent = str((Decimal('100') * (1 - effective / base)).quantize(Decimal('0.1')))
-    label_bn = variant.label(True)
-    label_en = variant.label(False)
+    label_bn = _variant_label(variant, True)
+    label_en = _variant_label(variant, False)
     image_url = _variant_image_url(product, variant, product_images)
     return {
         'product_id': str(product.id),
@@ -785,26 +937,26 @@ def _resolve_order_items(items: list):
         if not matches:
             return None, f'No product found matching "{product_query}". Try search_products again with a different name.', None
         if len(matches) > 1:
-            names = [p.name_en or p.name_bn for p in matches]
+            names = [c['name_en'] or c['name_bn'] for c in _serialize_candidates(matches)]
             return (
                 None,
                 f'"{product_query}" matches multiple products: {names}. The customer has already '
                 f'been shown these as clickable options in the app — just briefly ask them to pick '
                 f'one, do not re-list the product names yourself.',
-                [_serialize_candidate(p) for p in matches],
+                _serialize_candidates(matches),
             )
         product = matches[0]
         active_variants = _active_variants(product)
-        variant, ambiguous = _resolve_variant_for_query(product, product_query, active_variants)
+        variant, ambiguous, options = _resolve_variant_for_query(product, product_query, active_variants)
         if ambiguous:
             product_images = list(product.images.all())
             return (
                 None,
                 f'"{product_query}" matches "{product.name_en or product.name_bn}", which has '
-                f'multiple variants (e.g. different colors/sizes). The customer has already been '
+                f'{len(options)} matching variants (different colors/sizes). The customer has already been '
                 f'shown these as clickable options in the app — just briefly ask them to pick one, '
                 f'do not re-list the variant names yourself.',
-                [_serialize_variant_candidate(product, v, product_images) for v in active_variants],
+                [_serialize_variant_candidate(product, v, product_images) for v in options],
             )
         if variant is not None:
             variant.product = product  # see _build_order_preview's note on why
@@ -1010,20 +1162,20 @@ def _add_order_item(product_query: str, quantity, current_order: dict | None = N
                 f'"{product_query}" matches multiple products. The customer has already been '
                 f'shown these as clickable options — just briefly ask them to pick one.'
             ),
-            'candidates': [_serialize_candidate(p) for p in matches],
+            'candidates': _serialize_candidates(matches),
         }
     product = matches[0]
     active_variants = _active_variants(product)
-    variant, ambiguous = _resolve_variant_for_query(product, product_query, active_variants)
+    variant, ambiguous, options = _resolve_variant_for_query(product, product_query, active_variants)
     if ambiguous:
         product_images = list(product.images.all())
         return {
             'error': (
                 f'"{product_query}" matches "{product.name_en or product.name_bn}", which has '
-                f'multiple variants (e.g. different colors/sizes). The customer has already been '
+                f'{len(options)} matching variants (different colors/sizes). The customer has already been '
                 f'shown these as clickable options — just briefly ask them to pick one.'
             ),
-            'candidates': [_serialize_variant_candidate(product, v, product_images) for v in active_variants],
+            'candidates': [_serialize_variant_candidate(product, v, product_images) for v in options],
         }
     try:
         qty = max(1, int(quantity or 1))
@@ -1192,6 +1344,31 @@ def _find_recent_matching_order(phone: str, resolved_items: list):
     return None
 
 
+def _bangla_qr_link(order_number: str | None) -> str | None:
+    """Optional advance payment for an AI order, which is always placed as
+    COD. The same public pay-qr page staff send from the admin: the customer
+    sees the Bangla QR and uploads a receipt, and only then does the order
+    switch to Bangla QR payment for staff to verify. None when Bangla QR is
+    switched off or the order can no longer take it."""
+    from api.models import PaymentMethod
+    from api.services.order_service import can_use_qr_link
+    if not order_number:
+        return None
+    try:
+        if not PaymentMethod.objects.filter(code='MANUAL_QR', is_enabled=True).exists():
+            return None
+        order = SalesOrder.objects.filter(order_number=order_number).first()
+        if not order or not can_use_qr_link(order):
+            return None
+        if order.payment_method != 'MANUAL_QR':
+            # Lets the pay-qr page accept a receipt for this COD order.
+            SalesOrder.objects.filter(pk=order.pk).update(qr_link_sent_at=timezone.now())
+        return f'{django_settings.FRONTEND_URL}/bn/pay-qr/{order.legacy_uuid}'
+    except Exception as e:
+        logger.error(f'Support chat could not make a Bangla QR link for {order_number}: {e}', exc_info=True)
+        return None
+
+
 def _create_order(
     items: list, customer_name: str, phone: str, address: str, district: str,
     pending_items: list | None = None,
@@ -1285,6 +1462,7 @@ def _create_order(
                 'grand_total': str(existing.grand_total),
                 'payment_method': 'COD (Cash on Delivery)',
                 'status': existing.status,
+                'bangla_qr_payment_link': _bangla_qr_link(existing.order_number),
             }
             cache.set(idem_key, result, timeout=_ORDER_IDEMPOTENCY_TTL)
             return result
@@ -1313,6 +1491,7 @@ def _create_order(
         'grand_total': data.get('grand_total'),
         'payment_method': 'COD (Cash on Delivery)',
         'status': data.get('status'),
+        'bangla_qr_payment_link': _bangla_qr_link(data.get('order_number')),
     }
     cache.set(idem_key, result, timeout=_ORDER_IDEMPOTENCY_TTL)
     return result
@@ -1649,6 +1828,19 @@ def answer(message: str, history: list[dict] | None = None, incoming_pending_ord
     )
 
     call_log: list[str] = []
+    # Tool calls already made this turn. The model sometimes repeats the
+    # exact same call (seen with an ambiguous name: the same add_order_item
+    # again and again) until the loop limit, and the customer then got the
+    # generic "having trouble" message instead of an answer.
+    seen_calls: set[str] = set()
+    # On the last round tools are switched off, so the model has to answer
+    # with what it already has rather than run out of rounds.
+    final_config = types.GenerateContentConfig(
+        system_instruction=config.system_instruction,
+        tools=config.tools,
+        thinking_config=config.thinking_config,
+        tool_config=types.ToolConfig(function_calling_config=types.FunctionCallingConfig(mode='NONE')),
+    )
     shown_products: list[dict] = []
     seen_urls: set[str] = set()
     pending_order = incoming_pending_order
@@ -1656,8 +1848,11 @@ def answer(message: str, history: list[dict] | None = None, incoming_pending_ord
     order_updated = False
 
     for i in range(_MAX_TOOL_LOOPS):
-        response = client.models.generate_content(model=model, contents=contents, config=config)
-        calls = response.function_calls
+        last_round = i == _MAX_TOOL_LOOPS - 1
+        response = client.models.generate_content(
+            model=model, contents=contents, config=final_config if last_round else config,
+        )
+        calls = None if last_round else response.function_calls
         if not calls:
             if call_log:
                 logger.info(f'Support chat resolved after {i} tool call(s): {call_log}')
@@ -1683,6 +1878,15 @@ def answer(message: str, history: list[dict] | None = None, incoming_pending_ord
 
         response_parts = []
         for fc in calls:
+            signature = f'{fc.name}:{json.dumps(dict(fc.args or {}), sort_keys=True, ensure_ascii=False, default=str)}'
+            if signature in seen_calls:
+                response_parts.append(types.Part.from_function_response(name=fc.name, response={
+                    'error': 'You already made this exact call in this turn and its result is above. '
+                             'Do not call it again: reply to the customer now with what you have '
+                             '(if options were shown, ask them to pick one).',
+                }))
+                continue
+            seen_calls.add(signature)
             handler = _TOOL_DISPATCH.get(fc.name)
             call_args = dict(fc.args or {})
             if fc.name in ('propose_order', 'add_order_item', 'remove_order_item', 'show_order_summary'):
