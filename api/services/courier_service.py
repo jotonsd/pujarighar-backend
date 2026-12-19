@@ -59,6 +59,13 @@ class CourierService:
             })
 
         ensure_receipt_reviewed(order)
+        # Re-price delivery for this weight BEFORE booking: the courier's COD
+        # amount is read from order.grand_total, so recalculating afterwards
+        # (as assign_delivery() does) left the courier collecting the old
+        # total while the order showed the new one. The whole method is
+        # atomic, so a failed booking rolls this back too. The later
+        # recalculation in assign_delivery() is then a no-op.
+        order = OrderService().recalculate_delivery_charge(order, weight)
         service = get_courier_service(provider)
         try:
             result = service.create_order(order, weight, note)
