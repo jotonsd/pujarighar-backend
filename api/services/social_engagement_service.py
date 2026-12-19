@@ -47,11 +47,54 @@ def _ig_id(page_id: str, token: str) -> str | None:
 
 # ── Comments ────────────────────────────────────────────────────────────────────
 
+_FB_COMMENTS = ('comments.order(reverse_chronological).limit(25){'
+                'id,message,created_time,permalink_url,from{id,name,picture},is_hidden,can_hide,can_remove,like_count,'
+                'attachment{media{image{src}}},'
+                'comments.limit(10){id,message,created_time,from{id,name}}}')
+# `attachments` gives the ids of the post's photos: see _add_photo_comments.
 _FB_FIELDS = ('id,message,created_time,full_picture,permalink_url,'
-              'comments.order(reverse_chronological).limit(25){'
-              'id,message,created_time,permalink_url,from{id,name,picture},is_hidden,can_hide,can_remove,like_count,'
-              'attachment{media{image{src}}},'
-              'comments.limit(10){id,message,created_time,from{id,name}}}')
+              'attachments{target{id},subattachments.limit(10){target{id}}},' + _FB_COMMENTS)
+
+
+def _photo_ids(post: dict) -> list[str]:
+    ids = []
+    for a in (post.get('attachments') or {}).get('data', []):
+        for item in [a, *((a.get('subattachments') or {}).get('data', []))]:
+            pid = str((item.get('target') or {}).get('id') or '')
+            if pid and pid not in ids:
+                ids.append(pid)
+    return ids
+
+
+def _add_photo_comments(token: str, posts: list[dict]) -> list[dict]:
+    """Our posts are a feed post with photos attached (social_post_service).
+    Someone who opens a photo and comments there comments on the PHOTO, and
+    the post's own `comments` never list it, so the inbox and auto-reply
+    missed it. Fold each photo's comments into its post, once each."""
+    owner = {}
+    for post in posts:
+        for pid in _photo_ids(post):
+            owner.setdefault(pid, post)
+    if not owner:
+        return posts
+    try:
+        photos = _batch_get(list(owner), token, _FB_COMMENTS)
+    except MetaError as e:
+        logger.warning(f'Could not read photo comments: {e}')
+        return posts
+    for pid, photo in photos.items():
+        extra = (photo.get('comments') or {}).get('data', [])
+        if not extra:
+            continue
+        post = owner[pid]
+        box = post.setdefault('comments', {}).setdefault('data', [])
+        seen = {comment_key(c.get('id') or '') for c in box}
+        for c in extra:
+            key = comment_key(c.get('id') or '')
+            if key and key not in seen:
+                seen.add(key)
+                box.append(c)
+    return posts
 _IG_FIELDS = ('id,caption,media_type,media_url,thumbnail_url,permalink,timestamp,'
               'comments.limit(25){id,text,username,timestamp,hidden,like_count,'
               'replies{id,text,username,timestamp}}')
@@ -150,7 +193,7 @@ def list_comments(platform: str = 'all', status: str = 'all', posts: int = 10) -
     comments, errors = [], []
     if platform in ('all', FB):
         try:
-            comments += _fb_comments(page_id, _get(f'{page_id}/feed', token, limit=posts, fields=_FB_FIELDS).get('data', []))
+            comments += _fb_comments(page_id, _add_photo_comments(token, _get(f'{page_id}/feed', token, limit=posts, fields=_FB_FIELDS).get('data', [])))
         except MetaError as e:
             errors.append({'platform': FB, 'error': str(e)})
     if platform in ('all', IG):
@@ -217,7 +260,7 @@ def post_comments(platform: str, post_id: str) -> list[dict]:
     """The comments of one post, newest first."""
     page_id, token = _credentials()
     if platform == FB:
-        found = _fb_comments(page_id, [_get(post_id, token, fields=_FB_FIELDS)])
+        found = _fb_comments(page_id, _add_photo_comments(token, [_get(post_id, token, fields=_FB_FIELDS)]))
     else:
         me = _get(_instagram_account_id(page_id, token), token, fields='username').get('username', '')
         found = _ig_comments(me, [_get(post_id, token, fields=_IG_FIELDS)])

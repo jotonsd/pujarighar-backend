@@ -331,7 +331,7 @@ def run() -> None:
     error = ''
     try:
         page_id, token = _credentials()
-        feed = _get(f'{page_id}/feed', token, limit=_POSTS, fields=ses._FB_FIELDS).get('data', [])
+        feed = ses._add_photo_comments(token, _get(f'{page_id}/feed', token, limit=_POSTS, fields=ses._FB_FIELDS).get('data', []))
         _collect(cfg, ses._fb_comments(page_id, feed))
         post_texts = {p.get('id'): p.get('message') or '' for p in feed}
         s = SiteSetting.get()
