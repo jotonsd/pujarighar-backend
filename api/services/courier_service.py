@@ -265,7 +265,7 @@ class CourierService:
         'order.at-the-sorting-hub': ('সর্টিং হাবে পৌঁছেছে', 'At the Sorting Hub'),
         'order.in-transit': ('ট্রানজিটে আছে', 'In Transit'),
         'order.received-at-last-mile-hub': ('লাস্ট মাইল হাবে পৌঁছেছে', 'Received at Last Mile Hub'),
-        'order.assigned-for-delivery': ('ডেলিভারির জন্য নির্ধারিত', 'Assigned for Delivery'),
+        'order.assigned-for-delivery': ('ডেলিভারির জন্য রাইডার নির্ধারিত', 'Rider Assigned for Delivery'),
         'order.delivered': ('ডেলিভারি সম্পন্ন হয়েছে', 'Delivered'),
         'order.partial-delivery': ('আংশিক ডেলিভারি হয়েছে', 'Partial Delivery'),
         'order.returned': ('ফেরত এসেছে', 'Returned'),
