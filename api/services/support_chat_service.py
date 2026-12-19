@@ -69,7 +69,17 @@ the title as plain text, the customer has no way to open the article otherwise.
 with its own price and in_stock; its top-level price is only the lowest one. For such a product, \
 mention the options that are in stock (with their prices when they differ), never quote the lowest \
 price as if it were every option's price, and say plainly when the option asked for is out of \
-stock. If more_variants is above 0, say there are more options on the product page."""
+stock. If more_variants is above 0, say there are more options on the product page.
+9. The catalog is written in Bangla. When you call search_products, write the query in the Bangla \
+words a product name would use, whatever language the customer typed in: "gopal winter dress" -> \
+"লাড্ডু গোপাল শীতের পোশাক", "brass lamp" -> "পিতলের প্রদীপ", "crown" -> "মুকুট". Keep every \
+detail the customer gave (color, size, material, season) in the query.
+10. Size matters for anything worn by or made to fit a deity idol: clothes/dresses (পোশাক), \
+crowns (মুকুট), jewellery, flutes, beds and the like. Product names carry the size, e.g. \
+"| সাইজ ১ - ২" or "| সাইজ ৫". If the customer has not said their idol's size, show what you found \
+and ask which size they need, listing only the sizes that appear in the results (e.g. "আপনার \
+গোপালের সাইজ কত? আমাদের কাছে সাইজ ০, ১-২, ৫ ও ৬ আছে।"). Once they say it, search again with \
+"সাইজ <number>" in the query so only that size is shown. Never guess a size for them."""
 
 _ORDERING_INSTRUCTION = """
 
@@ -202,6 +212,14 @@ _SYNONYM_GROUPS: list[set[str]] = [
     {'ঘট', 'কলসি', 'ghot', 'kolshi', 'kalash', 'kolosh', 'pot'},
     {'থালা', 'থালি', 'thala', 'thali', 'plate'},
     {'সিঁদুর', 'sindoor', 'sindur', 'vermilion', 'kumkum', 'কুমকুম'},
+    # Avro gets these common words wrong ("gopal" -> "গপাল", "laddu" ->
+    # "লাদ্দু", "winter" -> "ওয়িন্তের", "size" -> "সিযে"), so its outputs are
+    # listed too: they then land on the catalog's real spelling.
+    {'গোপাল', 'গোপালের', 'গপাল', 'গপালের', 'gopal', 'gopaler', 'gopal\'s'},
+    {'লাড্ডু', 'লাদ্দু', 'লাড্ডূ', 'নাড়ু', 'laddu', 'ladoo', 'ladu', 'naru'},
+    {'শীত', 'শীতের', 'শীতকালীন', 'শিত', 'শিতের', 'ওয়িন্তের', 'winter', 'sheet', 'sheeter', 'shiter', 'sitkalin', 'woolen', 'wool', 'উলের', 'উল'},
+    {'গরমের', 'গ্রীষ্মের', 'summer', 'gorom', 'goromer', 'সুম্মের'},
+    {'সাইজ', 'সাইজের', 'সিযে', 'size', 'saiz', 'saij'},
 ]
 _SYNONYM_LOOKUP: dict[str, set[str]] = {
     word: group for group in _SYNONYM_GROUPS for word in group
@@ -215,6 +233,32 @@ def _expand_synonyms(words: set[str]) -> set[str]:
         if group:
             expanded |= group
     return expanded
+
+
+_BN_DIGIT_MAP = str.maketrans('০১২৩৪৫৬৭৮৯', '0123456789')
+# Bangla possessive/plural endings: "গোপালের" and "শীতের" are the same words
+# as "গোপাল" and "শীত". Compared exactly, a customer's "gopal" (or a name
+# written without the ending) never counted as a hit, so a product literally
+# named "গোপাল ..." outranked "লাড্ডু গোপালের শীতের পোশাক" for "gopal winter dress".
+_BN_ENDINGS = ('গুলোর', 'গুলো', 'গুলি', 'দের', 'য়ের', 'এর', 'ের', 'টির', 'টার', 'টি', 'টা')
+_BN_VOWEL_SIGNS = set('ািীুূৃেৈোৌ')
+
+
+def _with_stems(words: set) -> set:
+    """The words plus their stems (and ASCII-digit forms), for scoring."""
+    out = set()
+    for w in words:
+        w = w.translate(_BN_DIGIT_MAP)
+        out.add(w)
+        for end in _BN_ENDINGS:
+            if w.endswith(end) and len(w) - len(end) >= 2:
+                out.add(w[:-len(end)])
+                break
+        else:
+            # "পূজার" -> "পূজা": a bare র after a vowel sign
+            if len(w) >= 3 and w.endswith('র') and w[-2] in _BN_VOWEL_SIGNS:
+                out.add(w[:-1])
+    return out
 
 
 def _within_price(p, min_price, max_price) -> bool:
@@ -240,10 +284,10 @@ def _find_products(query: str, limit: int = 8, min_price=None, max_price=None) -
     one name under different SKUs (duplicate listings or batches):
     - a SKU in the query picks that exact product, so an option labelled
       with its SKU can always be chosen, even by typing it on WhatsApp;
-    - same-name, same-price duplicates collapse into one (the in-stock one),
-      since they are the same thing to the customer. Asking "which one?"
-      between two identically named options was a question nobody could
-      answer, and the AI kept asking it."""
+    - same-name, same-price, same-photo duplicates collapse into one (the
+      in-stock one), since they are the same thing to the customer. Other
+      same-name products stay, and their options are labelled with price and
+      SKU (see _serialize_candidates), so "which one?" can be answered."""
     by_sku = _product_by_sku(query)
     if by_sku is not None:
         return [by_sku] if _within_price(by_sku, min_price, max_price) else []
@@ -274,7 +318,12 @@ def _collapse_same_name(products: list) -> list:
     out, kept = [], {}
     for p in products:
         p._channel = 'AI_CHATBOT'
-        key = (_name_key(p), p.effective_price, len(_active_variants(p)) > 1)
+        # The photo is part of the key: different designs often share one
+        # name and price ("শীতের পোশাক | সাইজ ৫", ৳330) and must all be shown;
+        # only a true duplicate listing has the same photo too.
+        images = list(p.images.all())
+        photo = images[0].image.name.rsplit('/', 1)[-1] if images else None
+        key = (_name_key(p), p.effective_price, len(_active_variants(p)) > 1, photo)
         if key not in kept:
             kept[key] = len(out)
             out.append(p)
@@ -494,7 +543,7 @@ def _find_products_raw(query: str, limit: int = 8, min_price=None, max_price=Non
     # catalog-wide than "মালা"). One frequency count and one score
     # contribution per concept avoids that.
     raw_lw_words = {w.lower() for w in raw_words}
-    scoring_groups = list({frozenset(_SYNONYM_LOOKUP.get(w, {w})) for w in raw_lw_words})
+    scoring_groups = list({frozenset(_with_stems(_SYNONYM_LOOKUP.get(w, {w}))) for w in raw_lw_words})
 
     def _group_filter(group: frozenset) -> Q:
         q = Q()
@@ -519,8 +568,8 @@ def _find_products_raw(query: str, limit: int = 8, min_price=None, max_price=Non
         # (gift, common boilerplate in nearly every product's description),
         # which was tying totally unrelated products (lamps, sweets, a
         # hairpiece) with the actual necklace and flooding the results.
-        prod_name_words = _word_set(f'{p.name_bn} {p.name_en}')
-        prod_desc_words = _word_set(f'{p.description_bn} {p.description_en}')
+        prod_name_words = _with_stems(_word_set(f'{p.name_bn} {p.name_en}'))
+        prod_desc_words = _with_stems(_word_set(f'{p.description_bn} {p.description_en}'))
         # Uses the images prefetch's sibling (variants__attribute_values__
         # attribute_value__attribute_type) already set up by the caller —
         # no extra queries here.
@@ -532,8 +581,9 @@ def _find_products_raw(query: str, limit: int = 8, min_price=None, max_price=Non
                     prod_variant_words.add(val.value_bn.lower())
                 if val.value_en:
                     prod_variant_words.add(val.value_en.lower())
+        prod_variant_words = _with_stems(prod_variant_words)
         prod_category_words = (
-            _word_set(f'{p.category.name_bn} {p.category.name_en}') if p.category else set()
+            _with_stems(_word_set(f'{p.category.name_bn} {p.category.name_en}')) if p.category else set()
         )
         score = 0.0
         for group in scoring_groups:
@@ -768,9 +818,9 @@ _DHAKA_DISTRICTS = {'dhaka', 'ঢাকা'}
 
 
 def _serialize_candidates(products: list) -> list:
-    """Options to pick from. Products that still share a name here differ in
-    price (see _collapse_same_name), so each gets its price and SKU in the
-    name: clicking or typing that text resolves to that one product."""
+    """Options to pick from. Products that share a name get their price and
+    SKU in the name, so clicking or typing that text resolves to that one
+    product (the photo shows which design it is)."""
     counts = {}
     for p in products:
         counts[_name_key(p)] = counts.get(_name_key(p), 0) + 1
@@ -1535,7 +1585,9 @@ _TOOL_DISPATCH = {
 _FUNCTION_DECLARATIONS = [
     types.FunctionDeclaration(
         name='search_products',
-        description="Search the live product catalog by name or description keywords. Returns "
+        description="Search the live product catalog by name or description keywords. The catalog "
+            "is in Bangla: write the query in Bangla product words (e.g. \"লাড্ডু গোপাল শীতের পোশাক সাইজ ৫\"), "
+            "keeping every color/size/material/season detail the customer gave. Returns "
             "current price, any active discount, and stock status. ALWAYS pass min_price/max_price "
             "when the customer states a budget or price range (e.g. \"under 200 taka\", \"500-1000 "
             "টাকার মধ্যে\") — never rely on filtering the results yourself in your reply text, since "
