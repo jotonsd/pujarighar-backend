@@ -428,7 +428,7 @@ def _seo_and_geo(job: BlogAiJob, kw: dict, bn: str, en: str) -> dict:
   "meta_description_bn": "Bangla meta description, 130-160 characters, with the focus keyword and a reason to click",
   "meta_description_en": "English meta description, 130-160 characters",
   "geo": [{{"key": "criterion key", "score": number, "note": "one short Bangla sentence why"}}],
-  "cover_prompt": "60-90 English words describing a photorealistic blog cover photo for this topic: a real scene that fits the topic and occasion (festive Bangladeshi Hindu setting where it suits), the main subject in the RIGHT half of a wide 16:9 frame, the LEFT half calm, softly blurred and uncluttered (our title goes there), dramatic warm festive lighting with glowing diyas, bokeh and rich saturated colours, eye-catching and premium. No text, letters, logos or watermarks anywhere. No faces of deities drawn disrespectfully."
+  "cover_prompt": "60-90 English words describing an animated-film style blog cover illustration for this topic: a scene that fits the topic and occasion (festive Bangladeshi Hindu setting where it suits), the main subject in the RIGHT half of a wide 16:9 frame, the LEFT half calm, softly blurred and uncluttered (our title goes there), dramatic warm festive lighting with glowing diyas, bokeh and rich saturated colours, eye-catching and premium. No text, letters, logos or watermarks anywhere. No faces of deities drawn disrespectfully."
 }}
 Score the BANGLA article honestly against each GEO criterion (score from 0 to its max):
 {criteria}
@@ -686,16 +686,19 @@ def _compress_cover(data: bytes, title: str = '') -> bytes:
 
 def _cover_prompt_for(post: BlogPost) -> str:
     text = re.sub(r'<[^>]+>', ' ', post.body_en or post.body_bn)[:1500]
-    data = _json(_gemini(f"""Answer ONLY with JSON {{"cover_prompt": "..."}}: 60-90 English words describing a photorealistic
-blog cover photo for this article from {SHOP}. Title: "{post.title_en or post.title_bn}". Article start: {text}
-A real scene that fits the topic and occasion (festive Bangladeshi Hindu setting where it suits), the main subject in the RIGHT half of a wide 16:9 frame, the LEFT half calm, softly blurred
-and uncluttered (our title goes there), warm natural light. No text, letters, logos or watermarks.""", as_json=True, temperature=0.7))
+    data = _json(_gemini(f"""Answer ONLY with JSON {{"cover_prompt": "..."}}: 60-90 English words describing an animated-film style
+blog cover illustration for this article from {SHOP}. Title: "{post.title_en or post.title_bn}". Article start: {text}
+A scene that fits the topic and occasion (festive Bangladeshi Hindu setting where it suits), the main subject in the RIGHT half of a wide 16:9 frame, the LEFT half calm, softly blurred
+and uncluttered (our title goes there), magical warm festive light. No text, letters, logos or watermarks.""", as_json=True, temperature=0.7))
     return str(data.get('cover_prompt', ''))
 
 
-_COVER_STYLE = ('Stunning, cinematic, magazine-cover quality festive photograph: vibrant saturated colours '
-                '(saffron, marigold, deep red, gold), glowing diya flames and warm bokeh lights, dramatic golden-hour or lamp light, '
-                'rich textures, shallow depth of field, premium and celebratory, never a plain everyday snapshot.')
+# Owner's choice: animated-film art, not photographs.
+_COVER_STYLE = ('High-quality 3D animated movie style artwork (like a still from a modern animated feature film): '
+                'stylised soft shapes, expressive and charming, vibrant saturated festive colours (saffron, marigold, deep red, gold), '
+                'glowing diya flames, warm bokeh and magical soft light, rich detailed environment, polished cinematic render. '
+                'Not a photograph. Any deity appears respectfully with correct traditional iconography, softly in the background; '
+                'puja items, flowers, lamps and devotees are the focus.')
 _COVER_RULES = ('The top and bottom edges will be cropped, so keep the subject away from them. '
                 'Absolutely no text, letters, numbers, logos or watermarks.')
 
@@ -713,7 +716,8 @@ def _make_cover(prompt: str, title: str, product=None) -> bytes:
         try:
             cut = sis.cut_out(key, sis.input_photo(photo))
             keep = ('The product is the item in the given cut-out photo: keep its exact design, colours, material and '
-                    'pieces, standing naturally on a real surface with true contact shadows, lit by the new scene. '
+                    'pieces so it stays clearly recognisable, resting on a surface with soft contact shadows; render the whole '
+                    'scene around it in the animated-film style, lit by the new scene. '
                     'Place it large in the RIGHT half of the frame; the left half stays calm and uncluttered.')
             raw = sis.draw(key, f'{prompt}\n\n{keep} {_COVER_STYLE} {_COVER_RULES}', '2K', '16:9', cut)
             return _compress_cover(raw, title)

@@ -2528,7 +2528,7 @@ class BlogAiJob(BaseModel):
     topic   = models.CharField(max_length=300, blank=True, default='')
     notes   = models.TextField(blank=True, default='')
     status  = models.CharField(max_length=10, choices=STATUS_CHOICES, default=STATUS_RUNNING)
-    # Current step code (KEYWORDS, DRAFT, REVIEW, FINAL, ENGLISH, SEO, COVER, SAVING).
+    # Current step code (KEYWORDS, DRAFT, REVIEW, FINAL, ENGLISH, SEO, SAVING, COVER).
     step    = models.CharField(max_length=20, blank=True, default='')
     # Live note under the current step, e.g. "retrying in 20 seconds".
     detail  = models.CharField(max_length=300, blank=True, default='')
