@@ -27,7 +27,10 @@ from django.core.files.base import ContentFile
 from django.db import close_old_connections, connection
 from django.db.models import Count
 from django.utils import timezone
-from PIL import Image
+from functools import lru_cache
+from pathlib import Path
+
+from PIL import Image, ImageDraw, ImageFilter, ImageFont
 
 from api.models import BlogAiJob, BlogPost, Product, SearchLog, SiteSetting
 
@@ -45,6 +48,7 @@ STUCK_AFTER = timedelta(minutes=20)
 MAX_PER_DAY = 20
 
 _GEMINI_TRIES = 4
+_GEMINI_TIMEOUT = 120  # seconds per call; a full 900-word answer takes ~30-60s
 _GEMINI_WAIT = 20  # seconds; the free tier resets its per-minute limit
 
 ALLOWED_TAGS = ('h2', 'h3', 'p', 'ul', 'ol', 'li', 'strong', 'em', 'a', 'blockquote', 'br')
@@ -80,6 +84,21 @@ class BlogAiError(Exception):
 
 # ── Gemini ────────────────────────────────────────────────────────────────────
 
+_ctx = threading.local()  # the job this thread is working on, for progress notes
+
+
+def _note(text: str) -> None:
+    """A short live note under the current step (e.g. "retrying in 20s")."""
+    job_id = getattr(_ctx, 'job_id', None)
+    if job_id:
+        BlogAiJob.objects.filter(pk=job_id).update(detail=text[:300], updated_at=timezone.now())
+
+
+def _is_timeout(msg: str) -> bool:
+    low = msg.lower()
+    return 'timeout' in low or 'timed out' in low or 'deadline' in low
+
+
 def _gemini(prompt: str, *, search: bool = False, as_json: bool = False, temperature: float = 0.7) -> str:
     from google import genai
     from google.genai import types
@@ -87,7 +106,11 @@ def _gemini(prompt: str, *, search: bool = False, as_json: bool = False, tempera
     s = SiteSetting.get()
     if not s.gemini_api_key:
         raise BlogAiError('Gemini API কী সেট করা নেই — সেটিংসে যোগ করুন')
-    client = genai.Client(api_key=s.gemini_api_key, http_options=types.HttpOptions(timeout=180_000))
+    # Google Search grounding: one short try only — when its (small) free
+    # quota is used up it can hang or 429 for minutes; the caller then falls
+    # back to plain Gemini instead of the job sitting on this step.
+    timeout_s, tries = (60, 1) if search else (_GEMINI_TIMEOUT, _GEMINI_TRIES)
+    client = genai.Client(api_key=s.gemini_api_key, http_options=types.HttpOptions(timeout=timeout_s * 1000))
     config = types.GenerateContentConfig(temperature=temperature)
     if search:
         # Grounding can't be combined with a JSON response type — the prompt
@@ -97,11 +120,14 @@ def _gemini(prompt: str, *, search: bool = False, as_json: bool = False, tempera
         config.response_mime_type = 'application/json'
 
     last = None
-    for attempt in range(_GEMINI_TRIES):
+    timeouts = 0
+    for attempt in range(tries):
+        _note('Google Search দিয়ে খোঁজা হচ্ছে...' if search else '')
         try:
             answer = client.models.generate_content(model=s.gemini_model or 'gemini-3.1-flash-lite', contents=prompt, config=config)
             text = (answer.text or '').strip()
             if text:
+                _note('')
                 return text
             last = 'empty answer'
         except Exception as e:  # noqa: BLE001 — the SDK raises many types
@@ -109,10 +135,18 @@ def _gemini(prompt: str, *, search: bool = False, as_json: bool = False, tempera
             msg = str(e)
             if any(x in msg for x in ('API key not valid', 'API_KEY_INVALID', 'PERMISSION_DENIED')):
                 raise BlogAiError('Gemini API কী কাজ করছে না — সেটিংসে কী ঠিক আছে কি না দেখুন')
-            if not any(x in msg for x in ('429', 'RESOURCE_EXHAUSTED', '500', '503', 'UNAVAILABLE', 'DEADLINE', 'timed out')):
+            if _is_timeout(msg):
+                timeouts += 1
+                if timeouts > 1:  # a second slow answer won't be faster a third time
+                    break
+            elif not any(x in msg for x in ('429', 'RESOURCE_EXHAUSTED', '500', '503', 'UNAVAILABLE')):
                 break
-        time.sleep(_GEMINI_WAIT * (attempt + 1))
-    logger.warning(f'Gemini blog call failed: {last}')
+        if attempt == tries - 1:
+            break
+        wait = _GEMINI_WAIT * (attempt + 1)
+        _note(f'Gemini ব্যস্ত বা ফ্রি সীমায় পৌঁছেছে — {wait} সেকেন্ড পরে আবার চেষ্টা ({attempt + 2}/{tries})')
+        time.sleep(wait)
+    logger.warning(f'Gemini blog call failed (search={search}): {last}')
     raise BlogAiError('Gemini থেকে উত্তর আসেনি (ফ্রি সীমা শেষ হতে পারে) — একটু পরে আবার চেষ্টা করুন')
 
 
@@ -248,6 +282,7 @@ PujariGhar's readers. Then answer ONLY with JSON:
             raise
         # Grounding has its own (small) free quota — fall back to plain Gemini.
         logger.warning('Blog keyword research without Google Search: %s', e)
+        _note('Google Search পাওয়া যায়নি — Gemini নিজেই কীওয়ার্ড বের করছে')
         data = _json(_gemini(prompt, as_json=True, temperature=0.4))
     return {
         'focus_keyword_bn': str(data.get('focus_keyword_bn', ''))[:150],
@@ -355,7 +390,7 @@ def _seo_and_geo(job: BlogAiJob, kw: dict, bn: str, en: str) -> dict:
   "meta_description_bn": "Bangla meta description, 130-160 characters, with the focus keyword and a reason to click",
   "meta_description_en": "English meta description, 130-160 characters",
   "geo": [{{"key": "criterion key", "score": number, "note": "one short Bangla sentence why"}}],
-  "cover_prompt": "60-90 English words describing a photorealistic blog cover photo for this topic: a real scene that fits the topic and occasion (festive Bangladeshi Hindu setting where it suits), the main subject in the CENTRE of a wide 16:9 frame with calm space on the left and right, warm natural light. No text, letters, logos or watermarks anywhere. No faces of deities drawn disrespectfully."
+  "cover_prompt": "60-90 English words describing a photorealistic blog cover photo for this topic: a real scene that fits the topic and occasion (festive Bangladeshi Hindu setting where it suits), the main subject in the RIGHT half of a wide 16:9 frame, the LEFT half calm, softly blurred and uncluttered (our title goes there), warm natural light. No text, letters, logos or watermarks anywhere. No faces of deities drawn disrespectfully."
 }}
 Score the BANGLA article honestly against each GEO criterion (score from 0 to its max):
 {criteria}
@@ -383,8 +418,19 @@ ENGLISH ARTICLE (first part):
 
 # ── Cover image ───────────────────────────────────────────────────────────────
 
-def _compress_cover(data: bytes) -> bytes:
-    """Centre-crop to 1980x960 and WebP-encode under 100 KB."""
+_ASSETS = Path(__file__).resolve().parent.parent
+_FONTS = _ASSETS / 'fonts'  # Hind Siliguri, as on the website
+_DEFAULT_LOGO = _ASSETS / 'assets' / 'logo.png'
+
+
+@lru_cache(maxsize=32)
+def _font(px: int, weight: str = 'Bold') -> ImageFont.FreeTypeFont:
+    # RAQM shapes Bangla conjuncts and vowel signs correctly.
+    return ImageFont.truetype(str(_FONTS / f'HindSiliguri-{weight}.ttf'), px, layout_engine=ImageFont.Layout.RAQM)
+
+
+def _crop_cover(data: bytes) -> Image.Image:
+    """Centre-crop to 1980x960."""
     img = Image.open(BytesIO(data)).convert('RGB')
     target = COVER_W / COVER_H
     w, h = img.size
@@ -394,9 +440,116 @@ def _compress_cover(data: bytes) -> bytes:
     else:
         nh = int(w / target)
         img = img.crop((0, (h - nh) // 2, w, (h - nh) // 2 + nh))
-    # Full size first; only a very busy picture ever needs the smaller steps.
+    return img.resize((COVER_W, COVER_H), Image.LANCZOS)
+
+
+def _wrap(text: str, font: ImageFont.FreeTypeFont, width: int) -> list[str]:
+    lines, line = [], ''
+    for word in text.split():
+        trial = f'{line} {word}'.strip()
+        if line and font.getlength(trial) > width:
+            lines.append(line)
+            line = word
+        else:
+            line = trial
+    if line:
+        lines.append(line)
+    return lines
+
+
+def _title_lines(title: str, width: int) -> tuple[ImageFont.FreeTypeFont, list[str]]:
+    """Biggest size (96px down to 58px) that fits in 3 lines; cut with … if still too long."""
+    for px in range(96, 57, -4):
+        font = _font(px)
+        lines = _wrap(title, font, width)
+        if len(lines) <= 3:
+            return font, lines
+    lines = lines[:3]
+    while font.getlength(lines[2] + '…') > width and ' ' in lines[2]:
+        lines[2] = lines[2].rsplit(' ', 1)[0]
+    lines[2] += '…'
+    return font, lines
+
+
+def _logo() -> Image.Image | None:
+    try:
+        uploaded = SiteSetting.get().logo
+        if uploaded:
+            with uploaded.open('rb') as f:
+                return Image.open(BytesIO(f.read())).convert('RGBA')
+    except Exception:  # noqa: BLE001 — fall back to the bundled logo
+        pass
+    try:
+        return Image.open(_DEFAULT_LOGO).convert('RGBA')
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def _brand_cover(img: Image.Image, title: str) -> Image.Image:
+    """Our own text over the AI photo — drawn here, never by the AI, so the
+    Bangla is always spelled right: a dark fade on the left, a "পূজারিঘর ব্লগ"
+    tag, the title, and the logo + website at the bottom left."""
+    W, H = img.size
+    pad = 90
+    text_w = int(W * 0.50)
+
+    # Left-to-right dark fade so white text reads on any photo.
+    fade = Image.new('L', (W, 1))
+    for x in range(W):
+        t = x / (W * 0.68)
+        fade.putpixel((x, 0), int(215 * max(0.0, 1 - t) ** 1.4))
+    fade = fade.resize((W, H))
+    img = Image.composite(Image.new('RGB', (W, H), (18, 10, 4)), img, fade)
+
+    layer = Image.new('RGBA', (W, H), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(layer)
+
+    font, lines = _title_lines(title.strip(), text_w)
+    line_h = int(font.size * 1.32)
+    tag_font = _font(34, 'SemiBold')
+    tag = 'পূজারিঘর ব্লগ'
+    tag_w = int(tag_font.getlength(tag)) + 44
+    block_h = 62 + 34 + line_h * len(lines)
+    top = max(pad, (H - 150 - block_h) // 2)
+
+    # Tag pill
+    draw.rounded_rectangle((pad, top, pad + tag_w, top + 62), radius=31, fill=(245, 158, 11, 255))
+    draw.text((pad + 22, top + 31), tag, font=tag_font, fill=(40, 20, 0, 255), anchor='lm')
+
+    # Title, with a soft shadow
+    y = top + 62 + 34
+    shadow = Image.new('RGBA', (W, H), (0, 0, 0, 0))
+    sdraw = ImageDraw.Draw(shadow)
+    for i, line in enumerate(lines):
+        sdraw.text((pad + 3, y + i * line_h + 4), line, font=font, fill=(0, 0, 0, 170))
+    shadow = shadow.filter(ImageFilter.GaussianBlur(6))
+    layer = Image.alpha_composite(shadow, layer)
+    draw = ImageDraw.Draw(layer)
+    for i, line in enumerate(lines):
+        draw.text((pad, y + i * line_h), line, font=font, fill=(255, 255, 255, 255))
+
+    # Logo on a white card + website, bottom left
+    logo = _logo()
+    card_h = 96
+    by = H - pad + 10 - card_h
+    x = pad
+    if logo:
+        lh = card_h - 24
+        lw = int(logo.width * lh / logo.height)
+        logo = logo.resize((lw, lh), Image.LANCZOS)
+        draw.rounded_rectangle((x, by, x + lw + 36, by + card_h), radius=20, fill=(255, 255, 255, 240))
+        layer.alpha_composite(logo, (x + 18, by + 12))
+        x += lw + 36 + 26
+    draw.text((x, by + card_h // 2), 'pujarighar.com', font=_font(38, 'SemiBold'), fill=(255, 255, 255, 235), anchor='lm')
+
+    return Image.alpha_composite(img.convert('RGBA'), layer).convert('RGB')
+
+
+def _encode_cover(img: Image.Image) -> bytes:
+    """WebP under 100 KB: lower quality first, then smaller sizes."""
+    target = COVER_W / COVER_H
     for width in (COVER_W, 1600, 1280, 1024, 800):
-        sized = img.resize((width, round(width / target)), Image.LANCZOS)
+        sized = img if width == img.width else img.resize((width, round(width / target)), Image.LANCZOS)
         for quality in (82, 75, 68, 60, 52, 45, 38, 30):
             buf = BytesIO()
             sized.save(buf, 'WEBP', quality=quality, method=6)
@@ -405,34 +558,43 @@ def _compress_cover(data: bytes) -> bytes:
     return buf.getvalue()
 
 
+def _compress_cover(data: bytes, title: str = '') -> bytes:
+    """Crop to 1980x960, add our title + logo (when a title is given), WebP under 100 KB."""
+    img = _crop_cover(data)
+    if title:
+        img = _brand_cover(img, title)
+    return _encode_cover(img)
+
+
 def _cover_prompt_for(post: BlogPost) -> str:
     text = re.sub(r'<[^>]+>', ' ', post.body_en or post.body_bn)[:1500]
     data = _json(_gemini(f"""Answer ONLY with JSON {{"cover_prompt": "..."}}: 60-90 English words describing a photorealistic
 blog cover photo for this article from {SHOP}. Title: "{post.title_en or post.title_bn}". Article start: {text}
-A real scene that fits the topic and occasion (festive Bangladeshi Hindu setting where it suits), the main subject in the CENTRE of a wide 16:9 frame with calm space
-on the left and right, warm natural light. No text, letters, logos or watermarks.""", as_json=True, temperature=0.7))
+A real scene that fits the topic and occasion (festive Bangladeshi Hindu setting where it suits), the main subject in the RIGHT half of a wide 16:9 frame, the LEFT half calm, softly blurred
+and uncluttered (our title goes there), warm natural light. No text, letters, logos or watermarks.""", as_json=True, temperature=0.7))
     return str(data.get('cover_prompt', ''))
 
 
-def _make_cover(prompt: str) -> bytes:
+def _make_cover(prompt: str, title: str) -> bytes:
     from api.services import social_image_service as sis
 
     key = SiteSetting.get().agnes_api_key
     if not key:
         raise BlogAiError('Agnes API কী সেট করা নেই — কভার ছবি তৈরি হয়নি')
     full = (f'{prompt}\n\nPhotorealistic editorial photography, rich detail, shallow depth of field. '
-            'Keep the main subject within the centre of the frame (the top and bottom edges will be cropped). '
+            'Place the main subject in the right half of the frame; keep the left half calm and uncluttered. '
+            'The top and bottom edges will be cropped, so keep the subject away from them. '
             'Absolutely no text, letters, numbers, logos or watermarks.')
     try:
         raw = sis.draw(key, full, '2K', '16:9')
     except sis.ImageError as e:
         raise BlogAiError(str(e))
-    return _compress_cover(raw)
+    return _compress_cover(raw, title)
 
 
 def _save_cover(job: BlogAiJob, post: BlogPost, prompt: str) -> None:
     try:
-        data = _make_cover(prompt)
+        data = _make_cover(prompt, post.title_bn or post.title_en)
     except BlogAiError as e:
         job.cover_error = str(e)[:300]
         return
@@ -451,7 +613,7 @@ def _save_cover(job: BlogAiJob, post: BlogPost, prompt: str) -> None:
 
 def _set_step(job: BlogAiJob, step: str) -> None:
     job.step = step
-    BlogAiJob.objects.filter(pk=job.pk).update(step=step, updated_at=timezone.now())
+    BlogAiJob.objects.filter(pk=job.pk).update(step=step, detail='', updated_at=timezone.now())
 
 
 def _run_post(job: BlogAiJob) -> None:
@@ -517,6 +679,7 @@ def run(pk) -> None:
     if not job:
         return
     error = ''
+    _ctx.job_id = job.pk
     try:
         (_run_cover if job.kind == BlogAiJob.KIND_COVER else _run_post)(job)
     except BlogAiError as e:
@@ -526,7 +689,7 @@ def run(pk) -> None:
         error = 'লেখা তৈরি করা যায়নি — আবার চেষ্টা করুন'
     BlogAiJob.objects.filter(pk=pk).update(
         status=BlogAiJob.STATUS_FAILED if error else BlogAiJob.STATUS_DONE,
-        error=error, step='' if not error else job.step,
+        error=error, step='' if not error else job.step, detail='',
         review_notes=job.review_notes, geo_score=job.geo_score, geo_breakdown=job.geo_breakdown,
         word_count_bn=job.word_count_bn, word_count_en=job.word_count_en,
         cover_error=job.cover_error, cover_size_kb=job.cover_size_kb, post=job.post,

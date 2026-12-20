@@ -21,7 +21,7 @@ class BlogAiJobSerializer(serializers.ModelSerializer):
     class Meta:
         model = BlogAiJob
         fields = [
-            'id', 'kind', 'topic', 'notes', 'status', 'step', 'step_label', 'error', 'cover_error',
+            'id', 'kind', 'topic', 'notes', 'status', 'step', 'step_label', 'detail', 'error', 'cover_error',
             'keywords', 'review_notes', 'geo_score', 'geo_breakdown',
             'word_count_bn', 'word_count_en', 'cover_size_kb',
             'post', 'post_title_bn', 'post_title_en', 'post_cover', 'created_at', 'updated_at',

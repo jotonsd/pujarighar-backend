@@ -2530,6 +2530,8 @@ class BlogAiJob(BaseModel):
     status  = models.CharField(max_length=10, choices=STATUS_CHOICES, default=STATUS_RUNNING)
     # Current step code (KEYWORDS, DRAFT, REVIEW, FINAL, ENGLISH, SEO, COVER, SAVING).
     step    = models.CharField(max_length=20, blank=True, default='')
+    # Live note under the current step, e.g. "retrying in 20 seconds".
+    detail  = models.CharField(max_length=300, blank=True, default='')
     error   = models.TextField(blank=True, default='')
     # The cover failing doesn't fail the post — the reason is kept here.
     cover_error = models.CharField(max_length=300, blank=True, default='')
