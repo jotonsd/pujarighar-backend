@@ -100,6 +100,40 @@ def _is_timeout(msg: str) -> bool:
 
 
 def _gemini(prompt: str, *, search: bool = False, as_json: bool = False, temperature: float = 0.7) -> str:
+    """Ask Gemini; if it fails (limit, outage, bad key), ask Agnes's text model instead.
+
+    Search-grounded calls don't fall back here — Agnes can't search, and the
+    keyword step already retries as a plain call, which does fall back.
+    """
+    try:
+        return _ask_gemini(prompt, search=search, as_json=as_json, temperature=temperature)
+    except BlogAiError as gemini_error:
+        if search:
+            raise
+        key = SiteSetting.get().agnes_api_key
+        if not key:
+            raise
+        _note('Gemini কাজ করছে না — Agnes AI দিয়ে লেখা হচ্ছে...')
+        return _ask_agnes(key, prompt, as_json=as_json, gemini_error=gemini_error)
+
+
+def _ask_agnes(key: str, prompt: str, *, as_json: bool, gemini_error: BlogAiError) -> str:
+    from api.services import social_image_service as sis
+
+    if as_json:
+        prompt += '\n\nReply with valid JSON only — no markdown fences, no extra text.'
+    try:
+        text = sis.ask(key, prompt, timeout=(10, _GEMINI_TIMEOUT))
+    except Exception as e:  # noqa: BLE001 — requests/HTTP/ImageError
+        logger.warning(f'Agnes blog fallback failed: {e}')
+        raise BlogAiError(f'{gemini_error} — Agnes AI দিয়েও হয়নি') from e
+    if not text:
+        raise BlogAiError(f'{gemini_error} — Agnes AI ফাঁকা উত্তর দিয়েছে')
+    _note('')
+    return text
+
+
+def _ask_gemini(prompt: str, *, search: bool = False, as_json: bool = False, temperature: float = 0.7) -> str:
     from google import genai
     from google.genai import types
 
@@ -680,7 +714,7 @@ def _compress_cover(data: bytes, title: str = '') -> bytes:
     """Crop to 1980x960, add our title + logo (when a title is given), WebP under 100 KB."""
     img = _crop_cover(data)
     if title:
-        img = _brand_cover(img, title)
+        img = _brand_cover(img, _cover_title(title))
     return _encode_cover(img)
 
 
@@ -693,14 +727,24 @@ and uncluttered (our title goes there), magical warm festive light. No text, let
     return str(data.get('cover_prompt', ''))
 
 
-# Owner's choice: animated-film art, not photographs.
-_COVER_STYLE = ('High-quality 3D animated movie style artwork (like a still from a modern animated feature film): '
-                'stylised soft shapes, expressive and charming, vibrant saturated festive colours (saffron, marigold, deep red, gold), '
-                'glowing diya flames, warm bokeh and magical soft light, rich detailed environment, polished cinematic render. '
-                'Not a photograph. Any deity appears respectfully with correct traditional iconography, softly in the background; '
+# Owner's choice: animated-film art, not photographs. Said first and twice,
+# because the image model otherwise drifts to photo-real renders.
+_COVER_STYLE = ('STYLE: stylised 3D animated cartoon, like a frame from a modern animated feature film. '
+                'Rounded, simplified cartoon shapes and proportions, big expressive eyes on any characters, smooth clean '
+                'shading, slightly exaggerated playful forms, vibrant saturated festive colours (saffron, marigold, deep red, gold), '
+                'glowing diya flames, magical soft light and bokeh, rich detailed animated environment. '
+                'NOT photorealistic, NOT a photograph, NOT a realistic statue or real flowers. '
+                'Any deity appears respectfully with correct traditional iconography, as a cute animated character or softly in the background; '
                 'puja items, flowers, lamps and devotees are the focus.')
+_COVER_LAYOUT = ('COMPOSITION: wide 16:9. The main subject sits in the RIGHT THIRD of the frame. '
+                 'The left 55% is only soft, blurred, empty background (a title will be printed there) — nothing important on the left. ')
 _COVER_RULES = ('The top and bottom edges will be cropped, so keep the subject away from them. '
                 'Absolutely no text, letters, numbers, logos or watermarks.')
+
+
+def _cover_title(title: str) -> str:
+    """Drop the "| পূজারিঘর" SEO suffix — the logo already says it on the cover."""
+    return re.sub(r'\s*[|\-–—]\s*(পূজারিঘর|Pujari ?Ghar|PujariGhar)\s*$', '', title.strip(), flags=re.I) or title
 
 
 def _make_cover(prompt: str, title: str, product=None) -> bytes:
@@ -718,15 +762,12 @@ def _make_cover(prompt: str, title: str, product=None) -> bytes:
             keep = ('The product is the item in the given cut-out photo: keep its exact design, colours, material and '
                     'pieces so it stays clearly recognisable, resting on a surface with soft contact shadows; render the whole '
                     'scene around it in the animated-film style, lit by the new scene. '
-                    'Place it large in the RIGHT half of the frame; the left half stays calm and uncluttered.')
-            raw = sis.draw(key, f'{prompt}\n\n{keep} {_COVER_STYLE} {_COVER_RULES}', '2K', '16:9', cut)
+                    'Place it large in the right third of the frame.')
+            raw = sis.draw(key, f'{_COVER_STYLE}\n\n{prompt}\n\n{keep} {_COVER_LAYOUT}{_COVER_STYLE} {_COVER_RULES}', '2K', '16:9', cut)
             return _compress_cover(raw, title)
         except sis.ImageError as e:
             raise BlogAiError(str(e))
-    full = (f'{prompt}\n\n{_COVER_STYLE} '
-            'Place the main subject in the right half of the frame; keep the left half calm and uncluttered. '
-            'The top and bottom edges will be cropped, so keep the subject away from them. '
-            'Absolutely no text, letters, numbers, logos or watermarks.')
+    full = f'{_COVER_STYLE}\n\n{prompt}\n\n{_COVER_LAYOUT}{_COVER_STYLE} {_COVER_RULES}'
     try:
         raw = sis.draw(key, full, '2K', '16:9')
     except sis.ImageError as e:

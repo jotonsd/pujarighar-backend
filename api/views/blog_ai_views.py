@@ -52,7 +52,8 @@ def blog_ai_generate(request):
         product = Product.objects.filter(pk=product_id, is_active=True).first()
         if not product:
             return ApiResponse(message='Validation failed', errors={'product_id': 'পণ্যটি পাওয়া যায়নি'}, status_code=422)
-    if not SiteSetting.get().gemini_api_key:
+    keys = SiteSetting.get()
+    if not keys.gemini_api_key and not keys.agnes_api_key:  # Agnes writes when Gemini can't
         return ApiResponse(message='Gemini API কী সেট করা নেই — সেটিংসে যোগ করুন', errors='gemini_key', status_code=400)
     svc.fail_stuck()
     if svc.used_today() >= svc.MAX_PER_DAY:

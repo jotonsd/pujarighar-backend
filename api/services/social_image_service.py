@@ -246,13 +246,13 @@ def data_uri(jpeg: bytes) -> str:
     return 'data:image/jpeg;base64,' + base64.b64encode(jpeg).decode()
 
 
-def ask(key: str, question: str, photo: str | None = None) -> str:
+def ask(key: str, question: str, photo: str | None = None, timeout=_TEXT_TIMEOUT) -> str:
     content = [{'type': 'text', 'text': question}]
     if photo:
         content.append({'type': 'image_url', 'image_url': {'url': photo}})
     for attempt in range(_TRIES):
         resp = requests.post(
-            f'{_API}/chat/completions', headers={'Authorization': f'Bearer {key}'}, timeout=_TEXT_TIMEOUT,
+            f'{_API}/chat/completions', headers={'Authorization': f'Bearer {key}'}, timeout=timeout,
             json={'model': _TEXT_MODEL, 'messages': [{'role': 'user', 'content': content}]},
         )
         if resp.status_code != 429 or attempt == _TRIES - 1:
