@@ -228,7 +228,19 @@ def _clean_html(text: str, locale: str, allowed_links: set[str] | None = None) -
 
     text = re.sub(r'<(/?)([a-zA-Z0-9]+)([^>]*)>', _tag, text)
     text = re.sub(r'<a>(.*?)</a>', r'\1', text, flags=re.S)  # links that weren't to a product
-    return text.strip()
+    return _drop_prices(text).strip()
+
+
+_MONEY = re.compile(r'টাকা|৳|\bTk\b\.?|\bBDT\b|\btaka\b', re.I)
+
+
+def _drop_prices(text: str) -> str:
+    """Safety net for the "no prices" rule: drop a bracket like "(মূল্য ২৮০ টাকা)"
+    or "(৳280)" — a number with a currency — if the AI wrote one anyway."""
+    def bracket(m):
+        inner = m.group(1)
+        return '' if re.search(r'[0-9০-৯]', inner) and _MONEY.search(inner) else m.group(0)
+    return re.sub(r'\s*[(（]([^()（）<>]{1,60})[)）]', bracket, text)
 
 
 def _words(html: str) -> int:
@@ -244,15 +256,9 @@ def _site_searches() -> list[str]:
     return [r['query'] for r in rows]
 
 
-def _price(obj) -> str:
-    try:
-        return f'{obj.effective_price:.0f}'
-    except Exception:  # noqa: BLE001
-        return ''
-
-
 def _products(topic: str, keywords: list[str], featured=None) -> list[dict]:
-    """Products the article may link to — real names, slugs and prices only.
+    """Products the article may link to — real names and slugs only (no prices:
+    they change, and an old blog would show the wrong one).
     Searched in the database (not just the first few hundred), best matches first;
     the product the post is about (if any) is always first."""
     from django.db.models import Q
@@ -272,7 +278,7 @@ def _products(topic: str, keywords: list[str], featured=None) -> list[dict]:
     if featured:
         picked = [featured] + [p for p in picked if p.pk != featured.pk][:14]
     return [{'name_bn': p.name_bn, 'name_en': p.name_en, 'slug': p.slug, 'category': p.category.name_bn,
-             'price_bdt': _price(p), 'in_stock': float(p.stock_on_hand or 0) > 0} for p in picked if p.slug]
+             'in_stock': float(p.stock_on_hand or 0) > 0} for p in picked if p.slug]
 
 
 def _product_facts(product) -> str:
@@ -283,13 +289,12 @@ def _product_facts(product) -> str:
 
     variants = []
     for v in product.variants.filter(is_active=True):
-        variants.append(f'{v.label(True)} / {v.label(False)}: ৳{_price(v)}, '
+        variants.append(f'{v.label(True)} / {v.label(False)}: '
                         + ('in stock' if float(v.stock_on_hand or 0) > 0 else 'out of stock'))
     facts = {
         'name_bn': product.name_bn, 'name_en': product.name_en, 'slug': product.slug,
         'category': f'{product.category.name_bn} / {product.category.name_en}',
         'brand': getattr(product.brand, 'name_bn', '') if getattr(product, 'brand_id', None) else '',
-        'price_bdt': _price(product),
         'in_stock': float(product.stock_on_hand or 0) > 0,
         'weight_kg': str(product.weight_kg) if product.weight_kg else '',
         'description_bn': plain(product.description_bn),
@@ -327,7 +332,7 @@ def _featured(job: BlogAiJob) -> str:
     if not job.product_id:
         return ''
     return (f'\nTHIS ARTICLE IS ABOUT OUR PRODUCT (use only these facts about it; never add features, sizes, '
-            f'materials or prices that are not here):\n{_product_facts(job.product)}\n')
+            f'or materials that are not here; never mention its price):\n{_product_facts(job.product)}\n')
 
 
 def _keywords(job: BlogAiJob) -> dict:
@@ -385,7 +390,8 @@ def _rules(locale: str) -> str:
 - Mention PujariGhar naturally 2-3 times (not salesy). Link 2-5 relevant products from the list ONLY,
   as <a href="{prefix}/products/SLUG">name</a>, and 1-3 of our related blog posts from the list (if any)
   as <a href="{prefix}/blog/SLUG">title</a>. Use only slugs from the lists. Never invent products, posts,
-  prices, discounts, dates or delivery promises.
+  discounts, dates or delivery promises.
+- NEVER mention any price, cost or amount of money (no টাকা, ৳, Tk, "মূল্য", "দাম ... টাকা") — prices change and the post stays online.
 - Use only facts you are sure of; for ritual details that vary by region/family, say so.
 - Output ONLY the article body as HTML using these tags: {', '.join(ALLOWED_TAGS)}. No <h1>, no title, no markdown, no code fences."""
 
@@ -410,7 +416,7 @@ def _review(job: BlogAiJob, kw: dict, draft: str, products: list[dict]) -> list[
     criteria = '\n'.join(f'- {c[2]}' for c in GEO_CRITERIA)
     prompt = f"""You are a strict senior editor for {SHOP}
 Review this Bangla blog draft on "{job.topic}" (focus keyword: {kw['focus_keyword_bn']}).{_featured(job)}
-Check: wrong or doubtful facts about rituals, made-up product facts/prices (allowed products: {json.dumps(products, ensure_ascii=False)}),
+Check: wrong or doubtful facts about rituals, made-up product facts, ANY price or money amount (must be removed) (allowed products: {json.dumps(products, ensure_ascii=False)}),
 Bangla spelling/grammar, repetition, filler, keyword stuffing, length ({_words(draft)} words; target {WORDS_MIN}-{WORDS_MAX}), and these GEO points:
 {criteria}
 

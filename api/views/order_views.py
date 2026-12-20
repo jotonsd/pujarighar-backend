@@ -182,12 +182,14 @@ def get_order_status_log(request, pk):
 @api_view(['GET'])
 @permission_classes([IsAuthenticated])
 def get_order_activity(request, pk):
-    """Admin/Warehouse-only — who created this order and who actioned each
-    status change, distinct from get_order_status_log above (which a
-    CUSTOMER or DELIVERY rider can also reach for their own order, so it
-    never carries staff names)."""
-    role = request.user.role.code
-    if role not in ('ADMIN', 'WAREHOUSE'):
+    """Staff-only — who created this order and who actioned each status
+    change, distinct from get_order_status_log above (which a CUSTOMER or
+    DELIVERY rider can also reach for their own order, so it never carries
+    staff names). Any role granted orders/view (e.g. a Manager) may see it."""
+    user = request.user
+    allowed = (user.role.code in ('ADMIN', 'WAREHOUSE')
+               or user.role.permissions.filter(module='orders', action='view').exists())
+    if not allowed:
         return ApiResponse(message="Permission denied", errors="Forbidden", status_code=403)
     try:
         order = SalesOrder.objects.select_related('created_by__profile', 'created_by__role', 'courier_consignment__provider', 'courier_consignment__created_by__profile', 'courier_consignment__created_by__role').prefetch_related(
