@@ -187,7 +187,7 @@ def _clean_html(text: str, locale: str, allowed_links: set[str] | None = None) -
             target = re.search(r'/(products|blog)/([\w\-%]+)', href.group(1)) if href else None
             path = f'{target.group(1)}/{target.group(2)}' if target else ''
             ok = path and (allowed_links is None or path in allowed_links)
-            return f'<a href="{prefix}/{path}">' if ok else '<a>'
+            return f'<a href="{prefix}/{path}" target="_blank" rel="noopener noreferrer">' if ok else '<a>'
         return f'</{name}>' if closing else f'<{name}>'
 
     text = re.sub(r'<(/?)([a-zA-Z0-9]+)([^>]*)>', _tag, text)
