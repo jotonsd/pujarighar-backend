@@ -208,28 +208,59 @@ def _site_searches() -> list[str]:
     return [r['query'] for r in rows]
 
 
-def _products(topic: str, keywords: list[str]) -> list[dict]:
-    """Products the article may link to — real names, slugs and prices only."""
-    qs = (Product.objects.filter(is_active=True, is_package=False).exclude(slug__isnull=True).exclude(slug='')
-          .select_related('category'))
-    words = {w.lower() for w in re.split(r'\W+', ' '.join([topic, *keywords])) if len(w) > 2}
+def _price(obj) -> str:
+    try:
+        return f'{obj.effective_price:.0f}'
+    except Exception:  # noqa: BLE001
+        return ''
+
+
+def _products(topic: str, keywords: list[str], featured=None) -> list[dict]:
+    """Products the article may link to — real names, slugs and prices only.
+    Searched in the database (not just the first few hundred), best matches first;
+    the product the post is about (if any) is always first."""
+    from django.db.models import Q
+
+    words = list(dict.fromkeys(w.lower() for w in re.split(r'\W+', ' '.join([topic, *keywords])) if len(w) > 2))[:15]
+    base = (Product.objects.filter(is_active=True, is_package=False).exclude(slug__isnull=True).exclude(slug='')
+            .select_related('category'))
+    query = Q()
+    for w in words:
+        query |= Q(name_bn__icontains=w) | Q(name_en__icontains=w) | Q(category__name_bn__icontains=w) | Q(category__name_en__icontains=w)
+    candidates = list(base.filter(query)[:300]) if words else []
     scored = []
-    for p in qs[:600]:
+    for p in candidates:
         hay = f'{p.name_bn} {p.name_en} {p.category.name_bn} {p.category.name_en}'.lower()
-        score = sum(1 for w in words if w in hay)
-        if score:
-            scored.append((score, p))
-    picked = [p for _, p in sorted(scored, key=lambda x: -x[0])[:15]] or list(qs[:10])
-    out = []
-    for p in picked:
-        try:
-            price = f'{p.effective_price:.0f}'
-        except Exception:  # noqa: BLE001
-            price = ''
-        out.append({'name_bn': p.name_bn, 'name_en': p.name_en, 'slug': p.slug,
-                    'category': p.category.name_bn, 'price_bdt': price,
-                    'in_stock': float(p.stock_on_hand or 0) > 0})
-    return out
+        scored.append((sum(1 for w in words if w in hay), p))
+    picked = [p for _, p in sorted(scored, key=lambda x: -x[0])[:15]] or list(base[:10])
+    if featured:
+        picked = [featured] + [p for p in picked if p.pk != featured.pk][:14]
+    return [{'name_bn': p.name_bn, 'name_en': p.name_en, 'slug': p.slug, 'category': p.category.name_bn,
+             'price_bdt': _price(p), 'in_stock': float(p.stock_on_hand or 0) > 0} for p in picked if p.slug]
+
+
+def _product_facts(product) -> str:
+    """Everything the shop knows about the product the post is about, so the
+    AI writes from facts instead of guessing."""
+    def plain(html: str) -> str:
+        return re.sub(r'\s+', ' ', re.sub(r'<[^>]+>', ' ', html or '')).strip()[:1500]
+
+    variants = []
+    for v in product.variants.filter(is_active=True):
+        variants.append(f'{v.label(True)} / {v.label(False)}: ৳{_price(v)}, '
+                        + ('in stock' if float(v.stock_on_hand or 0) > 0 else 'out of stock'))
+    facts = {
+        'name_bn': product.name_bn, 'name_en': product.name_en, 'slug': product.slug,
+        'category': f'{product.category.name_bn} / {product.category.name_en}',
+        'brand': getattr(product.brand, 'name_bn', '') if getattr(product, 'brand_id', None) else '',
+        'price_bdt': _price(product),
+        'in_stock': float(product.stock_on_hand or 0) > 0,
+        'weight_kg': str(product.weight_kg) if product.weight_kg else '',
+        'description_bn': plain(product.description_bn),
+        'description_en': plain(product.description_en),
+        'variants': variants[:20],
+    }
+    return json.dumps({k: v for k, v in facts.items() if v not in ('', [], None)}, ensure_ascii=False)
 
 
 def _related_posts(topic: str, keywords: list[str]) -> list[dict]:
@@ -256,10 +287,17 @@ SHOP = ('PujariGhar (পূজারিঘর, pujarighar.com) — a Bangladeshi
         'with home delivery across Bangladesh.')
 
 
+def _featured(job: BlogAiJob) -> str:
+    if not job.product_id:
+        return ''
+    return (f'\nTHIS ARTICLE IS ABOUT OUR PRODUCT (use only these facts about it; never add features, sizes, '
+            f'materials or prices that are not here):\n{_product_facts(job.product)}\n')
+
+
 def _keywords(job: BlogAiJob) -> dict:
     prompt = f"""You are an SEO and GEO (generative engine optimisation) researcher for {SHOP}
 Topic for a new blog article: "{job.topic}"
-{f'Owner notes: {job.notes}' if job.notes else ''}
+{f'Owner notes: {job.notes}' if job.notes else ''}{_featured(job)}
 What customers searched on our own site recently: {', '.join(_site_searches()[:40]) or 'none'}
 
 Use Google Search to see what Bangladeshi Hindus actually search and ask about this topic (Bangla and English),
@@ -319,7 +357,7 @@ def _rules(locale: str) -> str:
 def _draft(job: BlogAiJob, kw: dict, products: list[dict], posts: list[dict]) -> str:
     prompt = f"""You are an expert Bangla content writer for {SHOP}
 Write a blog article on: "{job.topic}"
-{f'Owner notes (follow these first): {job.notes}' if job.notes else ''}
+{f'Owner notes (follow these first): {job.notes}' if job.notes else ''}{_featured(job)}
 Focus keyword: {kw['focus_keyword_bn']} (use it in the first paragraph and 1-2 headings)
 Related keywords: {', '.join(kw['keywords_bn'])}
 Questions to answer: {' | '.join(kw['questions_bn'])}
@@ -335,7 +373,7 @@ Our related blog posts you may link: {json.dumps(posts, ensure_ascii=False)}
 def _review(job: BlogAiJob, kw: dict, draft: str, products: list[dict]) -> list[str]:
     criteria = '\n'.join(f'- {c[2]}' for c in GEO_CRITERIA)
     prompt = f"""You are a strict senior editor for {SHOP}
-Review this Bangla blog draft on "{job.topic}" (focus keyword: {kw['focus_keyword_bn']}).
+Review this Bangla blog draft on "{job.topic}" (focus keyword: {kw['focus_keyword_bn']}).{_featured(job)}
 Check: wrong or doubtful facts about rituals, made-up product facts/prices (allowed products: {json.dumps(products, ensure_ascii=False)}),
 Bangla spelling/grammar, repetition, filler, keyword stuffing, length ({_words(draft)} words; target {WORDS_MIN}-{WORDS_MAX}), and these GEO points:
 {criteria}
@@ -351,7 +389,7 @@ DRAFT:
 def _final(job: BlogAiJob, kw: dict, draft: str, fixes: list[str], products: list[dict], posts: list[dict]) -> str:
     prompt = f"""You are an expert Bangla content writer for {SHOP}
 Rewrite this draft into the final article, applying EVERY editor fix below. Keep what is already good.
-Topic: "{job.topic}" | Focus keyword: {kw['focus_keyword_bn']}
+Topic: "{job.topic}" | Focus keyword: {kw['focus_keyword_bn']}{_featured(job)}
 Editor fixes:
 {chr(10).join(f'- {f}' for f in fixes)}
 Our products you may link: {json.dumps(products, ensure_ascii=False)}
@@ -364,8 +402,8 @@ DRAFT:
     return _clean_html(_gemini(prompt, temperature=0.6), 'bn', _links(products, posts))
 
 
-def _english(kw: dict, final_bn: str, products: list[dict], posts: list[dict]) -> str:
-    prompt = f"""Write the English version of this Bangla blog article for {SHOP}
+def _english(job: BlogAiJob, kw: dict, final_bn: str, products: list[dict], posts: list[dict]) -> str:
+    prompt = f"""Write the English version of this Bangla blog article for {SHOP}{_featured(job)}
 Not a word-for-word translation: natural English with the same structure, facts, FAQ and product links.
 Keep Hindu terms readers know (puja, aarti, prasad, murti) with a short explanation on first use.
 English focus keyword: {kw['focus_keyword_en']}; related: {', '.join(kw['keywords_en'])}
@@ -390,7 +428,7 @@ def _seo_and_geo(job: BlogAiJob, kw: dict, bn: str, en: str) -> dict:
   "meta_description_bn": "Bangla meta description, 130-160 characters, with the focus keyword and a reason to click",
   "meta_description_en": "English meta description, 130-160 characters",
   "geo": [{{"key": "criterion key", "score": number, "note": "one short Bangla sentence why"}}],
-  "cover_prompt": "60-90 English words describing a photorealistic blog cover photo for this topic: a real scene that fits the topic and occasion (festive Bangladeshi Hindu setting where it suits), the main subject in the RIGHT half of a wide 16:9 frame, the LEFT half calm, softly blurred and uncluttered (our title goes there), warm natural light. No text, letters, logos or watermarks anywhere. No faces of deities drawn disrespectfully."
+  "cover_prompt": "60-90 English words describing a photorealistic blog cover photo for this topic: a real scene that fits the topic and occasion (festive Bangladeshi Hindu setting where it suits), the main subject in the RIGHT half of a wide 16:9 frame, the LEFT half calm, softly blurred and uncluttered (our title goes there), dramatic warm festive lighting with glowing diyas, bokeh and rich saturated colours, eye-catching and premium. No text, letters, logos or watermarks anywhere. No faces of deities drawn disrespectfully."
 }}
 Score the BANGLA article honestly against each GEO criterion (score from 0 to its max):
 {criteria}
@@ -485,64 +523,144 @@ def _logo() -> Image.Image | None:
         return None
 
 
+GOLD = (247, 190, 72)
+GOLD_LIGHT = (255, 221, 140)
+MAROON = (58, 8, 12)
+
+
+def _mandala(size: int, color: tuple, alpha: int) -> Image.Image:
+    """A simple line mandala (rings of petals and dots) — festive texture behind the text."""
+    import math
+    m = Image.new('RGBA', (size, size), (0, 0, 0, 0))
+    d = ImageDraw.Draw(m)
+    c = size / 2
+    col = (*color, alpha)
+    for ring, (radius, petals, pr) in enumerate(((0.18, 8, 0.07), (0.3, 12, 0.07), (0.42, 16, 0.06))):
+        r = radius * size
+        for k in range(petals):
+            ang = 2 * math.pi * k / petals + ring * 0.2
+            x, y = c + r * math.cos(ang), c + r * math.sin(ang)
+            pw = pr * size
+            d.ellipse((x - pw, y - pw, x + pw, y + pw), outline=col, width=3)
+        d.ellipse((c - r, c - r, c + r, c + r), outline=col, width=2)
+    for k in range(32):
+        ang = 2 * math.pi * k / 32
+        x, y = c + 0.49 * size * math.cos(ang), c + 0.49 * size * math.sin(ang)
+        d.ellipse((x - 5, y - 5, x + 5, y + 5), fill=col)
+    d.ellipse((c - 0.06 * size, c - 0.06 * size, c + 0.06 * size, c + 0.06 * size), outline=col, width=3)
+    return m
+
+
+def _globe(d: ImageDraw.ImageDraw, cx: int, cy: int, r: int, color: tuple) -> None:
+    d.ellipse((cx - r, cy - r, cx + r, cy + r), outline=color, width=4)
+    d.ellipse((cx - r // 2, cy - r, cx + r // 2, cy + r), outline=color, width=3)
+    d.line((cx - r, cy, cx + r, cy), fill=color, width=3)
+    d.line((cx - r + 5, cy - r // 2, cx + r - 5, cy - r // 2), fill=color, width=2)
+    d.line((cx - r + 5, cy + r // 2, cx + r - 5, cy + r // 2), fill=color, width=2)
+
+
 def _brand_cover(img: Image.Image, title: str) -> Image.Image:
-    """Our own text over the AI photo — drawn here, never by the AI, so the
-    Bangla is always spelled right: a dark fade on the left, a "পূজারিঘর ব্লগ"
-    tag, the title, and the logo + website at the bottom left."""
+    """Our own design over the AI photo — drawn here, never by the AI, so the
+    Bangla is always spelled right. Maroon-to-saffron fade with a golden glow
+    and faint mandala on the left, a gold frame, a gold "পূজারিঘর ব্লগ" tag,
+    the title with a gold divider, and a bottom bar with the logo and website."""
     W, H = img.size
-    pad = 90
+    pad = 96
     text_w = int(W * 0.50)
 
-    # Left-to-right dark fade so white text reads on any photo.
+    # 1. Rich maroon fade from the left, warmed with a saffron tint.
     fade = Image.new('L', (W, 1))
     for x in range(W):
-        t = x / (W * 0.68)
-        fade.putpixel((x, 0), int(215 * max(0.0, 1 - t) ** 1.4))
+        t = x / (W * 0.70)
+        fade.putpixel((x, 0), int(225 * max(0.0, 1 - t) ** 1.25))
     fade = fade.resize((W, H))
-    img = Image.composite(Image.new('RGB', (W, H), (18, 10, 4)), img, fade)
+    tint = Image.new('RGB', (W, H), MAROON)
+    img = Image.composite(tint, img, fade)
+    # Soft saffron glow behind the title.
+    glow = Image.new('RGBA', (W, H), (0, 0, 0, 0))
+    ImageDraw.Draw(glow).ellipse((-W * 0.15, H * 0.05, W * 0.45, H * 0.95), fill=(255, 140, 20, 70))
+    glow = glow.filter(ImageFilter.GaussianBlur(160))
+    img = Image.alpha_composite(img.convert('RGBA'), glow)
+
+    # 2. Faint mandala and festive bokeh on the left.
+    mandala = _mandala(760, GOLD_LIGHT, 34)
+    img.alpha_composite(mandala, (-260, (H - 760) // 2))
+    bokeh = Image.new('RGBA', (W, H), (0, 0, 0, 0))
+    bd = ImageDraw.Draw(bokeh)
+    for (x, y, r, a) in ((820, 120, 26, 90), (900, 820, 34, 70), (60, 60, 18, 80), (760, 520, 14, 70), (980, 300, 20, 60)):
+        bd.ellipse((x - r, y - r, x + r, y + r), fill=(*GOLD_LIGHT, a))
+    img = Image.alpha_composite(img, bokeh.filter(ImageFilter.GaussianBlur(8)))
 
     layer = Image.new('RGBA', (W, H), (0, 0, 0, 0))
     draw = ImageDraw.Draw(layer)
 
+    # 3. Thin gold frame with corner dots.
+    inset = 28
+    draw.rounded_rectangle((inset, inset, W - inset, H - inset), radius=26, outline=(*GOLD, 200), width=3)
+    for cx, cy in ((inset, inset), (W - inset, inset), (inset, H - inset), (W - inset, H - inset)):
+        draw.ellipse((cx - 9, cy - 9, cx + 9, cy + 9), fill=(*GOLD_LIGHT, 255))
+
+    # 4. Title block.
     font, lines = _title_lines(title.strip(), text_w)
     line_h = int(font.size * 1.32)
     tag_font = _font(34, 'SemiBold')
     tag = 'পূজারিঘর ব্লগ'
-    tag_w = int(tag_font.getlength(tag)) + 44
-    block_h = 62 + 34 + line_h * len(lines)
-    top = max(pad, (H - 150 - block_h) // 2)
+    tag_w = int(tag_font.getlength(tag)) + 84  # room for a drawn diamond (the font has no ✦)
+    block_h = 64 + 36 + line_h * len(lines) + 40
+    top = max(pad, (H - 175 - block_h) // 2)
 
-    # Tag pill
-    draw.rounded_rectangle((pad, top, pad + tag_w, top + 62), radius=31, fill=(245, 158, 11, 255))
-    draw.text((pad + 22, top + 31), tag, font=tag_font, fill=(40, 20, 0, 255), anchor='lm')
+    # Gold gradient tag pill.
+    pill = Image.new('RGBA', (tag_w, 64), (0, 0, 0, 0))
+    grad = Image.new('RGBA', (tag_w, 64))
+    for x in range(tag_w):
+        k = x / tag_w
+        grad.paste((int(255 - 25 * k), int(205 - 55 * k), int(90 - 50 * k), 255), (x, 0, x + 1, 64))
+    mask = Image.new('L', (tag_w, 64), 0)
+    ImageDraw.Draw(mask).rounded_rectangle((0, 0, tag_w - 1, 63), radius=32, fill=255)
+    pill.paste(grad, (0, 0), mask)
+    layer.alpha_composite(pill, (pad, top))
+    dx, dc = pad + 30, top + 32
+    draw.polygon([(dx, dc - 10), (dx + 10, dc), (dx, dc + 10), (dx - 10, dc)], fill=(110, 30, 0, 255))
+    draw.text((pad + 54, top + 32), tag, font=tag_font, fill=(70, 20, 0, 255), anchor='lm')
 
-    # Title, with a soft shadow
-    y = top + 62 + 34
+    # Title with soft shadow.
+    y = top + 64 + 36
     shadow = Image.new('RGBA', (W, H), (0, 0, 0, 0))
     sdraw = ImageDraw.Draw(shadow)
     for i, line in enumerate(lines):
-        sdraw.text((pad + 3, y + i * line_h + 4), line, font=font, fill=(0, 0, 0, 170))
-    shadow = shadow.filter(ImageFilter.GaussianBlur(6))
-    layer = Image.alpha_composite(shadow, layer)
+        sdraw.text((pad + 3, y + i * line_h + 5), line, font=font, fill=(0, 0, 0, 190))
+    layer = Image.alpha_composite(shadow.filter(ImageFilter.GaussianBlur(7)), layer)
     draw = ImageDraw.Draw(layer)
     for i, line in enumerate(lines):
         draw.text((pad, y + i * line_h), line, font=font, fill=(255, 255, 255, 255))
 
-    # Logo on a white card + website, bottom left
+    # Gold divider with a diamond.
+    dy = y + line_h * len(lines) + 18
+    draw.line((pad, dy, pad + 150, dy), fill=(*GOLD, 255), width=4)
+    draw.polygon([(pad + 172, dy - 11), (pad + 183, dy), (pad + 172, dy + 11), (pad + 161, dy)], fill=(*GOLD_LIGHT, 255))
+    draw.line((pad + 194, dy, pad + 260, dy), fill=(*GOLD, 160), width=2)
+
+    # 5. Bottom bar: logo card + "online puja items" + gold website.
     logo = _logo()
-    card_h = 96
-    by = H - pad + 10 - card_h
+    bar_h = 112
+    by = H - inset - 30 - bar_h
     x = pad
     if logo:
-        lh = card_h - 24
+        lh = bar_h - 26
         lw = int(logo.width * lh / logo.height)
         logo = logo.resize((lw, lh), Image.LANCZOS)
-        draw.rounded_rectangle((x, by, x + lw + 36, by + card_h), radius=20, fill=(255, 255, 255, 240))
-        layer.alpha_composite(logo, (x + 18, by + 12))
-        x += lw + 36 + 26
-    draw.text((x, by + card_h // 2), 'pujarighar.com', font=_font(38, 'SemiBold'), fill=(255, 255, 255, 235), anchor='lm')
+        card = (x, by, x + lw + 40, by + bar_h)
+        draw.rounded_rectangle(card, radius=22, fill=(255, 250, 240, 248), outline=(*GOLD, 255), width=3)
+        layer.alpha_composite(logo, (x + 20, by + 13))
+        x = card[2] + 22
+    # Divider between logo and text
+    draw.line((x, by + 18, x, by + bar_h - 18), fill=(*GOLD, 180), width=2)
+    x += 24
+    draw.text((x, by + 30), 'অনলাইনে পূজার সামগ্রী', font=_font(30, 'SemiBold'), fill=(255, 240, 220, 235), anchor='lm')
+    _globe(draw, x + 17, by + 78, 16, (*GOLD_LIGHT, 255))
+    draw.text((x + 46, by + 78), 'www.pujarighar.com', font=_font(40, 'Bold'), fill=(*GOLD_LIGHT, 255), anchor='lm')
 
-    return Image.alpha_composite(img.convert('RGBA'), layer).convert('RGB')
+    return Image.alpha_composite(img, layer).convert('RGB')
 
 
 def _encode_cover(img: Image.Image) -> bytes:
@@ -575,13 +693,33 @@ and uncluttered (our title goes there), warm natural light. No text, letters, lo
     return str(data.get('cover_prompt', ''))
 
 
-def _make_cover(prompt: str, title: str) -> bytes:
+_COVER_STYLE = ('Stunning, cinematic, magazine-cover quality festive photograph: vibrant saturated colours '
+                '(saffron, marigold, deep red, gold), glowing diya flames and warm bokeh lights, dramatic golden-hour or lamp light, '
+                'rich textures, shallow depth of field, premium and celebratory, never a plain everyday snapshot.')
+_COVER_RULES = ('The top and bottom edges will be cropped, so keep the subject away from them. '
+                'Absolutely no text, letters, numbers, logos or watermarks.')
+
+
+def _make_cover(prompt: str, title: str, product=None) -> bytes:
     from api.services import social_image_service as sis
 
     key = SiteSetting.get().agnes_api_key
     if not key:
         raise BlogAiError('Agnes API কী সেট করা নেই — কভার ছবি তৈরি হয়নি')
-    full = (f'{prompt}\n\nPhotorealistic editorial photography, rich detail, shallow depth of field. '
+    photo = product.images.order_by('order').first() if product else None
+    if photo and photo.image:
+        # The real product, cut out and placed into a new festive scene (same
+        # two-step method as Social Post -> AI Media), on the right half.
+        try:
+            cut = sis.cut_out(key, sis.input_photo(photo))
+            keep = ('The product is the item in the given cut-out photo: keep its exact design, colours, material and '
+                    'pieces, standing naturally on a real surface with true contact shadows, lit by the new scene. '
+                    'Place it large in the RIGHT half of the frame; the left half stays calm and uncluttered.')
+            raw = sis.draw(key, f'{prompt}\n\n{keep} {_COVER_STYLE} {_COVER_RULES}', '2K', '16:9', cut)
+            return _compress_cover(raw, title)
+        except sis.ImageError as e:
+            raise BlogAiError(str(e))
+    full = (f'{prompt}\n\n{_COVER_STYLE} '
             'Place the main subject in the right half of the frame; keep the left half calm and uncluttered. '
             'The top and bottom edges will be cropped, so keep the subject away from them. '
             'Absolutely no text, letters, numbers, logos or watermarks.')
@@ -594,7 +732,7 @@ def _make_cover(prompt: str, title: str) -> bytes:
 
 def _save_cover(job: BlogAiJob, post: BlogPost, prompt: str) -> None:
     try:
-        data = _make_cover(prompt, post.title_bn or post.title_en)
+        data = _make_cover(prompt, post.title_bn or post.title_en, job.product)
     except BlogAiError as e:
         job.cover_error = str(e)[:300]
         return
@@ -621,7 +759,7 @@ def _run_post(job: BlogAiJob) -> None:
     kw = _keywords(job)
     job.keywords = kw
     BlogAiJob.objects.filter(pk=job.pk).update(keywords=kw)
-    products = _products(job.topic, kw['keywords_bn'] + kw['keywords_en'])
+    products = _products(job.topic, kw['keywords_bn'] + kw['keywords_en'], job.product)
     posts = _related_posts(job.topic, kw['keywords_bn'] + kw['keywords_en'])
 
     _set_step(job, 'DRAFT')
@@ -635,7 +773,7 @@ def _run_post(job: BlogAiJob) -> None:
     bn = _final(job, kw, draft, fixes, products, posts) or draft
 
     _set_step(job, 'ENGLISH')
-    en = _english(kw, bn, products, posts)
+    en = _english(job, kw, bn, products, posts)
 
     _set_step(job, 'SEO')
     meta = _seo_and_geo(job, kw, bn, en)
@@ -675,7 +813,7 @@ def _run_cover(job: BlogAiJob) -> None:
 
 
 def run(pk) -> None:
-    job = BlogAiJob.objects.select_related('post', 'created_by').filter(pk=pk).first()
+    job = BlogAiJob.objects.select_related('post', 'created_by', 'product', 'product__category').filter(pk=pk).first()
     if not job:
         return
     error = ''

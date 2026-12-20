@@ -4,7 +4,7 @@ from rest_framework import serializers
 from rest_framework.decorators import api_view, permission_classes
 from rest_framework.permissions import IsAuthenticated
 
-from api.models import BlogAiJob, BlogPost, SiteSetting
+from api.models import BlogAiJob, BlogPost, Product, SiteSetting
 from api.permissions import has_permission
 from api.services import blog_ai_service as svc
 from api.utils.response import ApiResponse
@@ -17,6 +17,8 @@ class BlogAiJobSerializer(serializers.ModelSerializer):
     post_title_bn = serializers.CharField(source='post.title_bn', read_only=True, default=None)
     post_title_en = serializers.CharField(source='post.title_en', read_only=True, default=None)
     post_cover = serializers.ImageField(source='post.cover_image', read_only=True, default=None)
+    product_name_bn = serializers.CharField(source='product.name_bn', read_only=True, default=None)
+    product_name_en = serializers.CharField(source='product.name_en', read_only=True, default=None)
 
     class Meta:
         model = BlogAiJob
@@ -24,7 +26,8 @@ class BlogAiJobSerializer(serializers.ModelSerializer):
             'id', 'kind', 'topic', 'notes', 'status', 'step', 'step_label', 'detail', 'error', 'cover_error',
             'keywords', 'review_notes', 'geo_score', 'geo_breakdown',
             'word_count_bn', 'word_count_en', 'cover_size_kb',
-            'post', 'post_title_bn', 'post_title_en', 'post_cover', 'created_at', 'updated_at',
+            'post', 'post_title_bn', 'post_title_en', 'post_cover',
+            'product', 'product_name_bn', 'product_name_en', 'created_at', 'updated_at',
         ]
 
     def get_step_label(self, obj):
@@ -43,13 +46,19 @@ def blog_ai_generate(request):
     notes = str(request.data.get('notes', '')).strip()
     if len(topic) < 3:
         return ApiResponse(message='Validation failed', errors={'topic': 'বিষয় লিখুন'}, status_code=422)
+    product = None
+    product_id = request.data.get('product_id')
+    if product_id:
+        product = Product.objects.filter(pk=product_id, is_active=True).first()
+        if not product:
+            return ApiResponse(message='Validation failed', errors={'product_id': 'পণ্যটি পাওয়া যায়নি'}, status_code=422)
     if not SiteSetting.get().gemini_api_key:
         return ApiResponse(message='Gemini API কী সেট করা নেই — সেটিংসে যোগ করুন', errors='gemini_key', status_code=400)
     svc.fail_stuck()
     if svc.used_today() >= svc.MAX_PER_DAY:
         return ApiResponse(message=f'আজকের সীমা ({svc.MAX_PER_DAY}টি) শেষ — কাল আবার চেষ্টা করুন', errors='limit', status_code=429)
     job = BlogAiJob.objects.create(
-        kind=BlogAiJob.KIND_POST, topic=topic[:300], notes=notes[:2000],
+        kind=BlogAiJob.KIND_POST, topic=topic[:300], notes=notes[:2000], product=product,
         step='KEYWORDS', created_by=request.user,
     )
     svc.start(job)
@@ -73,8 +82,10 @@ def blog_ai_cover(request, pk):
     svc.fail_stuck()
     if BlogAiJob.objects.filter(post=post, kind=BlogAiJob.KIND_COVER, status=BlogAiJob.STATUS_RUNNING).exists():
         return ApiResponse(message='এই পোস্টের কভার ইতিমধ্যে তৈরি হচ্ছে', errors='busy', status_code=409)
+    # A post written about a product keeps using that product's real photo.
+    source = BlogAiJob.objects.filter(post=post, kind=BlogAiJob.KIND_POST, product__isnull=False).first()
     job = BlogAiJob.objects.create(
-        kind=BlogAiJob.KIND_COVER, post=post, topic=(post.title_bn or post.title_en)[:300],
+        kind=BlogAiJob.KIND_COVER, post=post, product=source.product if source else None, topic=(post.title_bn or post.title_en)[:300],
         notes=prompt[:2000], step='COVER', created_by=request.user,
     )
     svc.start(job)
@@ -85,7 +96,7 @@ def blog_ai_cover(request, pk):
 @permission_classes([IsAuthenticated, has_permission('blog', 'view')])
 def blog_ai_jobs(request):
     svc.fail_stuck()
-    qs = BlogAiJob.objects.select_related('post')
+    qs = BlogAiJob.objects.select_related('post', 'product')
     post_id = request.query_params.get('post')
     if post_id:
         qs = qs.filter(post_id=post_id)
@@ -102,7 +113,7 @@ def blog_ai_jobs(request):
 @permission_classes([IsAuthenticated, has_permission('blog', 'view')])
 def blog_ai_job(request, pk):
     svc.fail_stuck()
-    job = BlogAiJob.objects.select_related('post').filter(pk=pk).first()
+    job = BlogAiJob.objects.select_related('post', 'product').filter(pk=pk).first()
     if not job:
         return ApiResponse(message='Not found', errors='Not found', status_code=404)
     return ApiResponse(message='AI job retrieved', data=_ser(job, request))

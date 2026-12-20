@@ -2545,6 +2545,9 @@ class BlogAiJob(BaseModel):
     cover_size_kb = models.PositiveIntegerField(null=True, blank=True)
 
     post       = models.ForeignKey(BlogPost, null=True, blank=True, on_delete=models.SET_NULL, related_name='ai_jobs')
+    # Optional: the post is about this product — the AI gets its full details
+    # and the cover is built from its real photo.
+    product    = models.ForeignKey('Product', null=True, blank=True, on_delete=models.SET_NULL, related_name='blog_ai_jobs')
     created_by = models.ForeignKey(User, null=True, blank=True, on_delete=models.SET_NULL)
 
     class Meta:
