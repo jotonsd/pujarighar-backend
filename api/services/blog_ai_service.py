@@ -30,7 +30,9 @@ from django.utils import timezone
 from functools import lru_cache
 from pathlib import Path
 
-from PIL import Image, ImageDraw, ImageFilter, ImageFont
+from concurrent.futures import ThreadPoolExecutor
+
+from PIL import Image, ImageDraw, ImageEnhance, ImageFilter, ImageFont
 
 from api.models import BlogAiJob, BlogPost, Product, SearchLog, SiteSetting
 
@@ -462,7 +464,7 @@ def _seo_and_geo(job: BlogAiJob, kw: dict, bn: str, en: str) -> dict:
   "meta_description_bn": "Bangla meta description, 130-160 characters, with the focus keyword and a reason to click",
   "meta_description_en": "English meta description, 130-160 characters",
   "geo": [{{"key": "criterion key", "score": number, "note": "one short Bangla sentence why"}}],
-  "cover_prompt": "60-90 English words describing an animated-film style blog cover illustration for this topic: a scene that fits the topic and occasion (festive Bangladeshi Hindu setting where it suits), the main subject in the RIGHT half of a wide 16:9 frame, the LEFT half calm, softly blurred and uncluttered (our title goes there), dramatic warm festive lighting with glowing diyas, bokeh and rich saturated colours, eye-catching and premium. No text, letters, logos or watermarks anywhere. No faces of deities drawn disrespectfully."
+  "cover_prompt": "120-170 English words of art direction for an animated-film style blog cover, written as labelled parts: SUBJECT (one clear hero subject that fits the topic, e.g. a decorated puja thali, a cute animated child devotee lighting a diya, the festival's key items), SETTING (festive Bangladeshi Hindu home, temple or courtyard where it suits), LIGHTING (warm golden key light, rim light, volumetric glow from diyas), CAMERA (eye level or slight low angle, 35mm, shallow depth of field), COLOUR PALETTE (3-4 named colours), MOOD, SMALL DETAILS (3-5 specific props). The hero subject in the RIGHT THIRD of a wide 16:9 frame, the LEFT half soft blurred background only (our title goes there). No text, letters, logos or watermarks. Deities only respectfully."
 }}
 Score the BANGLA article honestly against each GEO criterion (score from 0 to its max):
 {criteria}
@@ -512,7 +514,11 @@ def _crop_cover(data: bytes) -> Image.Image:
     else:
         nh = int(w / target)
         img = img.crop((0, (h - nh) // 2, w, (h - nh) // 2 + nh))
-    return img.resize((COVER_W, COVER_H), Image.LANCZOS)
+    img = img.resize((COVER_W, COVER_H), Image.LANCZOS)
+    # A light finishing pass: crisper detail, a touch more contrast and colour.
+    img = img.filter(ImageFilter.UnsharpMask(radius=1.4, percent=70, threshold=3))
+    img = ImageEnhance.Contrast(img).enhance(1.05)
+    return ImageEnhance.Color(img).enhance(1.06)
 
 
 def _wrap(text: str, font: ImageFont.FreeTypeFont, width: int) -> list[str]:
@@ -698,16 +704,23 @@ def _brand_cover(img: Image.Image, title: str) -> Image.Image:
 
 
 def _encode_cover(img: Image.Image) -> bytes:
-    """WebP under 100 KB: lower quality first, then smaller sizes."""
+    """WebP under 100 KB. Full width is kept down to a decent quality (a
+    sharp big image beats a blurry small one); only then is it made smaller."""
     target = COVER_W / COVER_H
-    for width in (COVER_W, 1600, 1280, 1024, 800):
+    last = b''
+    for width, qualities in ((COVER_W, (88, 84, 80, 76, 72, 68, 64, 60, 56, 52)),
+                             (1600, (72, 66, 60, 54, 48)),
+                             (1280, (66, 58, 50, 42, 34)),
+                             (1024, (60, 50, 40, 30)),
+                             (800, (50, 40, 30))):
         sized = img if width == img.width else img.resize((width, round(width / target)), Image.LANCZOS)
-        for quality in (82, 75, 68, 60, 52, 45, 38, 30):
+        for quality in qualities:
             buf = BytesIO()
             sized.save(buf, 'WEBP', quality=quality, method=6)
-            if buf.tell() <= COVER_MAX_BYTES:
-                return buf.getvalue()
-    return buf.getvalue()
+            last = buf.getvalue()
+            if len(last) <= COVER_MAX_BYTES:
+                return last
+    return last
 
 
 def _compress_cover(data: bytes, title: str = '') -> bytes:
@@ -720,10 +733,13 @@ def _compress_cover(data: bytes, title: str = '') -> bytes:
 
 def _cover_prompt_for(post: BlogPost) -> str:
     text = re.sub(r'<[^>]+>', ' ', post.body_en or post.body_bn)[:1500]
-    data = _json(_gemini(f"""Answer ONLY with JSON {{"cover_prompt": "..."}}: 60-90 English words describing an animated-film style
-blog cover illustration for this article from {SHOP}. Title: "{post.title_en or post.title_bn}". Article start: {text}
-A scene that fits the topic and occasion (festive Bangladeshi Hindu setting where it suits), the main subject in the RIGHT half of a wide 16:9 frame, the LEFT half calm, softly blurred
-and uncluttered (our title goes there), magical warm festive light. No text, letters, logos or watermarks.""", as_json=True, temperature=0.7))
+    data = _json(_gemini(f"""Answer ONLY with JSON {{"cover_prompt": "..."}}: 120-170 English words of art direction for an
+animated-film style blog cover for this article from {SHOP}. Title: "{post.title_en or post.title_bn}". Article start: {text}
+Write it as labelled parts: SUBJECT (one clear hero subject that fits the topic), SETTING (festive Bangladeshi Hindu setting where
+it suits), LIGHTING (warm golden key light, rim light, volumetric glow), CAMERA (eye level or slight low angle, 35mm, shallow depth
+of field), COLOUR PALETTE (3-4 named colours), MOOD, SMALL DETAILS (3-5 specific props). The hero subject in the RIGHT THIRD of a
+wide 16:9 frame; the LEFT half soft blurred background only (our title goes there). No text, letters, logos or watermarks.""",
+        as_json=True, temperature=0.7))
     return str(data.get('cover_prompt', ''))
 
 
@@ -738,6 +754,10 @@ _COVER_STYLE = ('STYLE: stylised 3D animated cartoon, like a frame from a modern
                 'puja items, flowers, lamps and devotees are the focus.')
 _COVER_LAYOUT = ('COMPOSITION: wide 16:9. The main subject sits in the RIGHT THIRD of the frame. '
                  'The left 55% is only soft, blurred, empty background (a title will be printed there) — nothing important on the left. ')
+_COVER_QUALITY = ('QUALITY: masterpiece, ultra-detailed, crisp sharp focus on the hero subject, cinematic lighting with rim light '
+                  'and soft volumetric glow, global illumination, subtle depth of field, clean polished render, high resolution. '
+                  'AVOID: blurry, low resolution, noise, grain, jpeg artefacts, deformed hands or faces, extra fingers or limbs, '
+                  'melted or distorted objects, cluttered composition, flat dull lighting, washed-out colours. ')
 _COVER_RULES = ('The top and bottom edges will be cropped, so keep the subject away from them. '
                 'Absolutely no text, letters, numbers, logos or watermarks.')
 
@@ -747,6 +767,66 @@ def _cover_title(title: str) -> str:
     return re.sub(r'\s*[|\-–—]\s*(পূজারিঘর|Pujari ?Ghar|PujariGhar)\s*$', '', title.strip(), flags=re.I) or title
 
 
+_COVER_CANDIDATES = 2  # drawn side by side; Gemini keeps the best one
+
+
+def _draw_candidates(key: str, prompt: str, photo: str | None) -> list[bytes]:
+    """Draw a few versions at once; keep whichever succeed."""
+    from api.services import social_image_service as sis
+
+    def one(_):
+        try:
+            return sis.draw(key, prompt, '2K', '16:9', photo)
+        except sis.ImageError as e:
+            return e
+        except Exception as e:  # noqa: BLE001 — network etc.
+            logger.warning(f'Blog cover candidate failed: {e}')
+            return e
+
+    with ThreadPoolExecutor(_COVER_CANDIDATES) as pool:
+        results = list(pool.map(one, range(_COVER_CANDIDATES)))
+    images = [r for r in results if isinstance(r, bytes)]
+    if not images:
+        first = results[0]
+        raise BlogAiError(str(first) if isinstance(first, sis.ImageError) else 'কভার ছবি তৈরি করা যায়নি — একটু পরে আবার চেষ্টা করুন')
+    return images
+
+
+def _pick_best(images: list[bytes], topic: str) -> bytes:
+    """Gemini looks at the candidates and picks the best cover. Any trouble -> the first one."""
+    if len(images) < 2:
+        return images[0]
+    s = SiteSetting.get()
+    if not s.gemini_api_key:
+        return images[0]
+    try:
+        from google import genai
+        from google.genai import types
+
+        parts = []
+        for n, data in enumerate(images, 1):
+            img = Image.open(BytesIO(data)).convert('RGB')
+            img.thumbnail((1024, 1024))
+            buf = BytesIO()
+            img.save(buf, 'JPEG', quality=85)
+            parts += [f'Image {n}:', types.Part.from_bytes(data=buf.getvalue(), mime_type='image/jpeg')]
+        parts.append(f"""These are candidate blog cover images about "{topic}". A title will be printed over the LEFT half.
+Score each from 0 to 10 on: animated-film look (not photo-real), sharpness and detail, no deformed faces/hands/objects,
+no stray text or letters, LEFT half calm and empty enough for a title, overall beauty and fit to the topic.
+Answer ONLY with JSON {{"best": <image number>, "why": "short reason"}}.""")
+        client = genai.Client(api_key=s.gemini_api_key, http_options=types.HttpOptions(timeout=60_000))
+        answer = client.models.generate_content(
+            model=s.gemini_model or 'gemini-3.1-flash-lite', contents=parts,
+            config=types.GenerateContentConfig(temperature=0.2, response_mime_type='application/json'),
+        )
+        best = int(_json(answer.text or '').get('best', 1))
+        if 1 <= best <= len(images):
+            return images[best - 1]
+    except Exception as e:  # noqa: BLE001 — judging is a bonus, never a failure
+        logger.warning(f'Blog cover judging failed: {e}')
+    return images[0]
+
+
 def _make_cover(prompt: str, title: str, product=None) -> bytes:
     from api.services import social_image_service as sis
 
@@ -754,24 +834,24 @@ def _make_cover(prompt: str, title: str, product=None) -> bytes:
     if not key:
         raise BlogAiError('Agnes API কী সেট করা নেই — কভার ছবি তৈরি হয়নি')
     photo = product.images.order_by('order').first() if product else None
+    cut, keep = None, ''
     if photo and photo.image:
         # The real product, cut out and placed into a new festive scene (same
-        # two-step method as Social Post -> AI Media), on the right half.
+        # two-step method as Social Post -> AI Media), in the right third.
         try:
             cut = sis.cut_out(key, sis.input_photo(photo))
-            keep = ('The product is the item in the given cut-out photo: keep its exact design, colours, material and '
-                    'pieces so it stays clearly recognisable, resting on a surface with soft contact shadows; render the whole '
-                    'scene around it in the animated-film style, lit by the new scene. '
-                    'Place it large in the right third of the frame.')
-            raw = sis.draw(key, f'{_COVER_STYLE}\n\n{prompt}\n\n{keep} {_COVER_LAYOUT}{_COVER_STYLE} {_COVER_RULES}', '2K', '16:9', cut)
-            return _compress_cover(raw, title)
         except sis.ImageError as e:
             raise BlogAiError(str(e))
-    full = f'{_COVER_STYLE}\n\n{prompt}\n\n{_COVER_LAYOUT}{_COVER_STYLE} {_COVER_RULES}'
-    try:
-        raw = sis.draw(key, full, '2K', '16:9')
-    except sis.ImageError as e:
-        raise BlogAiError(str(e))
+        keep = ('The product is the item in the given cut-out photo: keep its exact design, colours, material and '
+                'pieces so it stays clearly recognisable, resting on a surface with soft contact shadows; render the whole '
+                'scene around it in the animated-film style, lit by the new scene. '
+                'Place it large in the right third of the frame. ')
+    full = f'{_COVER_STYLE}\n\n{prompt}\n\n{keep}{_COVER_LAYOUT}{_COVER_QUALITY}{_COVER_STYLE} {_COVER_RULES}'
+    _note(f'{_COVER_CANDIDATES}টি কভার আঁকা হচ্ছে...')
+    images = _draw_candidates(key, full, cut)
+    _note('সেরা কভারটি বেছে নেওয়া হচ্ছে...' if len(images) > 1 else '')
+    raw = _pick_best(images, title)
+    _note('')
     return _compress_cover(raw, title)
 
 
