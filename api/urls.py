@@ -415,6 +415,11 @@ urlpatterns = [
     path('blog/<uuid:pk>/',        views.get_blog_post,        name='blog-detail'),
     path('blog/<uuid:pk>/update/', views.update_blog_post,     name='blog-update'),
     path('blog/<uuid:pk>/delete/', views.delete_blog_post,     name='blog-delete'),
+    path('blog/ai/generate/',          views.blog_ai_generate,   name='blog-ai-generate'),
+    path('blog/ai/jobs/',              views.blog_ai_jobs,       name='blog-ai-jobs'),
+    path('blog/ai/jobs/<uuid:pk>/',    views.blog_ai_job,        name='blog-ai-job'),
+    path('blog/ai/jobs/<uuid:pk>/delete/', views.blog_ai_job_delete, name='blog-ai-job-delete'),
+    path('blog/<uuid:pk>/ai-cover/',   views.blog_ai_cover,      name='blog-ai-cover'),
 
     # ─── Roles & Permissions ─────────────────────────────────────────────────────
     path('roles/',                 views.list_roles,       name='roles-list'),

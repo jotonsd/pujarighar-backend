@@ -119,6 +119,9 @@ from .blog_views import (
     list_blog_posts, list_all_blog_posts, get_blog_post_by_slug, get_blog_post,
     create_blog_post, update_blog_post, delete_blog_post,
 )
+from .blog_ai_views import (
+    blog_ai_generate, blog_ai_cover, blog_ai_jobs, blog_ai_job, blog_ai_job_delete,
+)
 from .role_views import (
     list_roles, list_permissions, create_role, update_role, delete_role,
 )

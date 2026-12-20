@@ -1,0 +1,555 @@
+"""AI blog writer for the admin Blog page.
+
+From one topic, fully automatic, in a background thread:
+  1. KEYWORDS  Gemini + Google Search: focus keyword, related keywords, the
+               questions people ask (plus what customers search on our own site)
+  2. DRAFT     Gemini writes the Bangla article (HTML for the Tiptap editor)
+  3. REVIEW    a second Gemini call edits it like an editor: facts, spelling, GEO
+  4. FINAL     the draft rewritten with the review applied
+  5. ENGLISH   the English version of the final article
+  6. SEO       titles, SEO titles, meta descriptions, GEO score, cover idea
+  7. COVER     Agnes draws the cover, cropped to 1980x960 and kept under 100 KB
+Saved as an UNPUBLISHED BlogPost: a person reads it and publishes it.
+
+Uses the site's own Gemini model setting (the free flash-lite), so every call
+retries on the free tier's per-minute limit instead of failing.
+"""
+import json
+import logging
+import re
+import threading
+import time
+from datetime import timedelta
+from io import BytesIO
+from uuid import uuid4
+
+from django.core.files.base import ContentFile
+from django.db import close_old_connections, connection
+from django.db.models import Count
+from django.utils import timezone
+from PIL import Image
+
+from api.models import BlogAiJob, BlogPost, Product, SearchLog, SiteSetting
+
+logger = logging.getLogger(__name__)
+
+# Cover: the size the blog list and post page already show it at (2.06:1).
+COVER_W, COVER_H = 1980, 960
+COVER_MAX_BYTES = 100 * 1024
+
+# Article length per language (owner's choice): a focused read that
+# flash-lite can write without padding or repeating itself.
+WORDS_MIN, WORDS_MAX = 800, 900
+
+STUCK_AFTER = timedelta(minutes=20)
+MAX_PER_DAY = 20
+
+_GEMINI_TRIES = 4
+_GEMINI_WAIT = 20  # seconds; the free tier resets its per-minute limit
+
+ALLOWED_TAGS = ('h2', 'h3', 'p', 'ul', 'ol', 'li', 'strong', 'em', 'a', 'blockquote', 'br')
+
+# Our own checklist (there is no official GEO score): how easy the article is
+# for AI assistants (ChatGPT, Gemini, Perplexity) to understand and quote.
+GEO_CRITERIA = [
+    ('direct_answer', 15, 'The first 2-3 sentences directly answer the topic question.'),
+    ('question_headings', 15, 'H2/H3 headings are phrased the way people ask questions.'),
+    ('faq', 15, 'A FAQ section with 4-5 short, self-contained question/answer pairs.'),
+    ('specific_facts', 15, 'Concrete facts, numbers, steps, names; no vague filler.'),
+    ('structure', 10, 'Short paragraphs, bullet or numbered lists, one idea per section.'),
+    ('brand_entity', 10, 'PujariGhar is named clearly as a Bangladeshi online puja shop, with relevant products linked.'),
+    ('quotable', 10, 'Short standalone sentences an AI could quote without context.'),
+    ('keyword_coverage', 10, 'Focus and related keywords used naturally, not stuffed.'),
+]
+
+STEP_LABELS = {
+    'KEYWORDS': 'কীওয়ার্ড খোঁজা হচ্ছে',
+    'DRAFT': 'খসড়া লেখা হচ্ছে',
+    'REVIEW': 'রিভিউ হচ্ছে',
+    'FINAL': 'চূড়ান্ত সংস্করণ লেখা হচ্ছে',
+    'ENGLISH': 'ইংরেজি সংস্করণ লেখা হচ্ছে',
+    'SEO': 'SEO ও GEO স্কোর',
+    'COVER': 'কভার ছবি তৈরি হচ্ছে',
+    'SAVING': 'সংরক্ষণ হচ্ছে',
+}
+
+
+class BlogAiError(Exception):
+    """A message safe to show the admin."""
+
+
+# ── Gemini ────────────────────────────────────────────────────────────────────
+
+def _gemini(prompt: str, *, search: bool = False, as_json: bool = False, temperature: float = 0.7) -> str:
+    from google import genai
+    from google.genai import types
+
+    s = SiteSetting.get()
+    if not s.gemini_api_key:
+        raise BlogAiError('Gemini API কী সেট করা নেই — সেটিংসে যোগ করুন')
+    client = genai.Client(api_key=s.gemini_api_key, http_options=types.HttpOptions(timeout=180_000))
+    config = types.GenerateContentConfig(temperature=temperature)
+    if search:
+        # Grounding can't be combined with a JSON response type — the prompt
+        # asks for JSON and _json() digs it out of the text instead.
+        config.tools = [types.Tool(google_search=types.GoogleSearch())]
+    elif as_json:
+        config.response_mime_type = 'application/json'
+
+    last = None
+    for attempt in range(_GEMINI_TRIES):
+        try:
+            answer = client.models.generate_content(model=s.gemini_model or 'gemini-3.1-flash-lite', contents=prompt, config=config)
+            text = (answer.text or '').strip()
+            if text:
+                return text
+            last = 'empty answer'
+        except Exception as e:  # noqa: BLE001 — the SDK raises many types
+            last = e
+            msg = str(e)
+            if any(x in msg for x in ('API key not valid', 'API_KEY_INVALID', 'PERMISSION_DENIED')):
+                raise BlogAiError('Gemini API কী কাজ করছে না — সেটিংসে কী ঠিক আছে কি না দেখুন')
+            if not any(x in msg for x in ('429', 'RESOURCE_EXHAUSTED', '500', '503', 'UNAVAILABLE', 'DEADLINE', 'timed out')):
+                break
+        time.sleep(_GEMINI_WAIT * (attempt + 1))
+    logger.warning(f'Gemini blog call failed: {last}')
+    raise BlogAiError('Gemini থেকে উত্তর আসেনি (ফ্রি সীমা শেষ হতে পারে) — একটু পরে আবার চেষ্টা করুন')
+
+
+def _json(text: str) -> dict:
+    text = re.sub(r'^```(?:json)?\s*|\s*```$', '', text.strip())
+    try:
+        data = json.loads(text)
+    except json.JSONDecodeError:
+        m = re.search(r'\{.*\}', text, re.S)
+        if not m:
+            raise BlogAiError('AI-এর উত্তর বোঝা যায়নি — আবার চেষ্টা করুন')
+        try:
+            data = json.loads(m.group(0))
+        except json.JSONDecodeError:
+            raise BlogAiError('AI-এর উত্তর বোঝা যায়নি — আবার চেষ্টা করুন')
+    if not isinstance(data, dict):
+        raise BlogAiError('AI-এর উত্তর বোঝা যায়নি — আবার চেষ্টা করুন')
+    return data
+
+
+def _clean_html(text: str, locale: str, allowed_links: set[str] | None = None) -> str:
+    """Only the tags the blog editor uses; links only to our own product/blog
+    pages that really exist (`allowed_links` holds "products/<slug>" and
+    "blog/<slug>") — a made-up link would be a 404, which hurts SEO."""
+    text = re.sub(r'^```(?:html)?\s*|\s*```$', '', text.strip())
+    # The post title is its own field — an <h1> in the body would be a second one.
+    text = re.sub(r'<(script|style|iframe|h1)[^>]*>.*?</\1>', '', text, flags=re.S | re.I)
+    text = re.sub(r'</?(?:html|head|body|article|section|div|span|h1)[^>]*>', '', text, flags=re.I)
+
+    prefix = '' if locale == 'bn' else '/en'
+
+    def _tag(m):
+        closing, name, attrs = m.group(1), m.group(2).lower(), m.group(3) or ''
+        if name not in ALLOWED_TAGS:
+            return ''
+        if name == 'a' and not closing:
+            href = re.search(r'href\s*=\s*["\']([^"\']+)["\']', attrs)
+            target = re.search(r'/(products|blog)/([\w\-%]+)', href.group(1)) if href else None
+            path = f'{target.group(1)}/{target.group(2)}' if target else ''
+            ok = path and (allowed_links is None or path in allowed_links)
+            return f'<a href="{prefix}/{path}">' if ok else '<a>'
+        return f'</{name}>' if closing else f'<{name}>'
+
+    text = re.sub(r'<(/?)([a-zA-Z0-9]+)([^>]*)>', _tag, text)
+    text = re.sub(r'<a>(.*?)</a>', r'\1', text, flags=re.S)  # links that weren't to a product
+    return text.strip()
+
+
+def _words(html: str) -> int:
+    return len(re.sub(r'<[^>]+>', ' ', html).split())
+
+
+# ── Context from our own shop ─────────────────────────────────────────────────
+
+def _site_searches() -> list[str]:
+    since = timezone.now() - timedelta(days=90)
+    rows = (SearchLog.objects.filter(created_at__gte=since).values('query')
+            .annotate(n=Count('id')).order_by('-n')[:40])
+    return [r['query'] for r in rows]
+
+
+def _products(topic: str, keywords: list[str]) -> list[dict]:
+    """Products the article may link to — real names, slugs and prices only."""
+    qs = (Product.objects.filter(is_active=True, is_package=False).exclude(slug__isnull=True).exclude(slug='')
+          .select_related('category'))
+    words = {w.lower() for w in re.split(r'\W+', ' '.join([topic, *keywords])) if len(w) > 2}
+    scored = []
+    for p in qs[:600]:
+        hay = f'{p.name_bn} {p.name_en} {p.category.name_bn} {p.category.name_en}'.lower()
+        score = sum(1 for w in words if w in hay)
+        if score:
+            scored.append((score, p))
+    picked = [p for _, p in sorted(scored, key=lambda x: -x[0])[:15]] or list(qs[:10])
+    out = []
+    for p in picked:
+        try:
+            price = f'{p.effective_price:.0f}'
+        except Exception:  # noqa: BLE001
+            price = ''
+        out.append({'name_bn': p.name_bn, 'name_en': p.name_en, 'slug': p.slug,
+                    'category': p.category.name_bn, 'price_bdt': price,
+                    'in_stock': float(p.stock_on_hand or 0) > 0})
+    return out
+
+
+def _related_posts(topic: str, keywords: list[str]) -> list[dict]:
+    """Our own published posts the new one can link to (internal links help SEO)."""
+    words = {w.lower() for w in re.split(r'\W+', ' '.join([topic, *keywords])) if len(w) > 2}
+    scored = []
+    for post in BlogPost.objects.filter(is_active=True).exclude(slug__isnull=True).exclude(slug='')[:300]:
+        hay = f'{post.title_bn} {post.title_en} {post.focus_keyword}'.lower()
+        score = sum(1 for w in words if w in hay)
+        if score:
+            scored.append((score, post))
+    return [{'title_bn': p.title_bn, 'title_en': p.title_en, 'slug': p.slug}
+            for _, p in sorted(scored, key=lambda x: -x[0])[:6]]
+
+
+def _links(products: list[dict], posts: list[dict]) -> set[str]:
+    return {f"products/{p['slug']}" for p in products} | {f"blog/{p['slug']}" for p in posts}
+
+
+# ── The steps ─────────────────────────────────────────────────────────────────
+
+SHOP = ('PujariGhar (পূজারিঘর, pujarighar.com) — a Bangladeshi online shop for Hindu puja items: '
+        'idols/murti, puja samagri, incense (dhupkathi), lamps, conch, brass items, Laddu Gopal dresses and more, '
+        'with home delivery across Bangladesh.')
+
+
+def _keywords(job: BlogAiJob) -> dict:
+    prompt = f"""You are an SEO and GEO (generative engine optimisation) researcher for {SHOP}
+Topic for a new blog article: "{job.topic}"
+{f'Owner notes: {job.notes}' if job.notes else ''}
+What customers searched on our own site recently: {', '.join(_site_searches()[:40]) or 'none'}
+
+Use Google Search to see what Bangladeshi Hindus actually search and ask about this topic (Bangla and English),
+and what the top-ranking pages cover. The topic can be any puja, festival, occasion or subject our customers
+care about (e.g. Durga Puja, Diwali, Pohela Boishakh, weddings, gifts, home decor) — find the angle that fits
+PujariGhar's readers. Then answer ONLY with JSON:
+{{
+  "focus_keyword_bn": "main Bangla keyword, 2-5 words",
+  "focus_keyword_en": "main English keyword, 2-5 words",
+  "keywords_bn": ["8-12 related Bangla keywords / phrases"],
+  "keywords_en": ["8-12 related English keywords"],
+  "questions_bn": ["6-8 real questions people ask, in Bangla"],
+  "angle": "one sentence: what our article should cover that the top results miss",
+  "outline_bn": ["5-7 H2 headings in Bangla, question-style where natural, last one is the FAQ"]
+}}"""
+    try:
+        data = _json(_gemini(prompt, search=True, temperature=0.4))
+    except BlogAiError as e:
+        if 'কী' in str(e):  # bad key: no point retrying without search
+            raise
+        # Grounding has its own (small) free quota — fall back to plain Gemini.
+        logger.warning('Blog keyword research without Google Search: %s', e)
+        data = _json(_gemini(prompt, as_json=True, temperature=0.4))
+    return {
+        'focus_keyword_bn': str(data.get('focus_keyword_bn', ''))[:150],
+        'focus_keyword_en': str(data.get('focus_keyword_en', ''))[:150],
+        'keywords_bn': [str(x) for x in data.get('keywords_bn', [])][:12],
+        'keywords_en': [str(x) for x in data.get('keywords_en', [])][:12],
+        'questions_bn': [str(x) for x in data.get('questions_bn', [])][:8],
+        'angle': str(data.get('angle', ''))[:500],
+        'outline_bn': [str(x) for x in data.get('outline_bn', [])][:9],
+    }
+
+
+def _rules(locale: str) -> str:
+    lang = 'simple, correct, natural Bangla (standard spelling, no English words where a common Bangla word exists)' \
+        if locale == 'bn' else 'clear, natural English for Bangladeshi readers'
+    prefix = '' if locale == 'bn' else '/en'
+    return f"""Writing rules:
+- Language: {lang}. Respectful towards deities and rituals.
+- Any puja, festival, occasion or topic is fine. Write it for PujariGhar's readers (Bangladeshi Hindu families):
+  bring in the related puja, rituals, traditions or our products wherever that fits naturally, without forcing it.
+- No politics, no other religion criticised, no medical, legal or financial claims, no superstition presented as guaranteed results.
+- Length: {WORDS_MIN}-{WORDS_MAX} words.
+- Start with 2-3 sentences that directly answer the topic (no "in this article we will...").
+- H2 headings phrased the way people ask, H3 for sub-points. Short paragraphs (2-4 sentences). Use lists for steps/items.
+- Include a FAQ section near the end: an H2, then 4-5 questions as H3 each followed by a 1-2 sentence answer.
+- Mention PujariGhar naturally 2-3 times (not salesy). Link 2-5 relevant products from the list ONLY,
+  as <a href="{prefix}/products/SLUG">name</a>, and 1-3 of our related blog posts from the list (if any)
+  as <a href="{prefix}/blog/SLUG">title</a>. Use only slugs from the lists. Never invent products, posts,
+  prices, discounts, dates or delivery promises.
+- Use only facts you are sure of; for ritual details that vary by region/family, say so.
+- Output ONLY the article body as HTML using these tags: {', '.join(ALLOWED_TAGS)}. No <h1>, no title, no markdown, no code fences."""
+
+
+def _draft(job: BlogAiJob, kw: dict, products: list[dict], posts: list[dict]) -> str:
+    prompt = f"""You are an expert Bangla content writer for {SHOP}
+Write a blog article on: "{job.topic}"
+{f'Owner notes (follow these first): {job.notes}' if job.notes else ''}
+Focus keyword: {kw['focus_keyword_bn']} (use it in the first paragraph and 1-2 headings)
+Related keywords: {', '.join(kw['keywords_bn'])}
+Questions to answer: {' | '.join(kw['questions_bn'])}
+Angle: {kw['angle']}
+Suggested outline: {' | '.join(kw['outline_bn'])}
+Our products you may link: {json.dumps(products, ensure_ascii=False)}
+Our related blog posts you may link: {json.dumps(posts, ensure_ascii=False)}
+
+{_rules('bn')}"""
+    return _clean_html(_gemini(prompt, temperature=0.8), 'bn', _links(products, posts))
+
+
+def _review(job: BlogAiJob, kw: dict, draft: str, products: list[dict]) -> list[str]:
+    criteria = '\n'.join(f'- {c[2]}' for c in GEO_CRITERIA)
+    prompt = f"""You are a strict senior editor for {SHOP}
+Review this Bangla blog draft on "{job.topic}" (focus keyword: {kw['focus_keyword_bn']}).
+Check: wrong or doubtful facts about rituals, made-up product facts/prices (allowed products: {json.dumps(products, ensure_ascii=False)}),
+Bangla spelling/grammar, repetition, filler, keyword stuffing, length ({_words(draft)} words; target {WORDS_MIN}-{WORDS_MAX}), and these GEO points:
+{criteria}
+
+Answer ONLY with JSON: {{"fixes": ["8-15 specific, actionable fixes, each one sentence, in Bangla"]}}
+
+DRAFT:
+{draft}"""
+    data = _json(_gemini(prompt, as_json=True, temperature=0.3))
+    return [str(x) for x in data.get('fixes', [])][:15]
+
+
+def _final(job: BlogAiJob, kw: dict, draft: str, fixes: list[str], products: list[dict], posts: list[dict]) -> str:
+    prompt = f"""You are an expert Bangla content writer for {SHOP}
+Rewrite this draft into the final article, applying EVERY editor fix below. Keep what is already good.
+Topic: "{job.topic}" | Focus keyword: {kw['focus_keyword_bn']}
+Editor fixes:
+{chr(10).join(f'- {f}' for f in fixes)}
+Our products you may link: {json.dumps(products, ensure_ascii=False)}
+Our related blog posts you may link: {json.dumps(posts, ensure_ascii=False)}
+
+{_rules('bn')}
+
+DRAFT:
+{draft}"""
+    return _clean_html(_gemini(prompt, temperature=0.6), 'bn', _links(products, posts))
+
+
+def _english(kw: dict, final_bn: str, products: list[dict], posts: list[dict]) -> str:
+    prompt = f"""Write the English version of this Bangla blog article for {SHOP}
+Not a word-for-word translation: natural English with the same structure, facts, FAQ and product links.
+Keep Hindu terms readers know (puja, aarti, prasad, murti) with a short explanation on first use.
+English focus keyword: {kw['focus_keyword_en']}; related: {', '.join(kw['keywords_en'])}
+Our products: {json.dumps(products, ensure_ascii=False)}
+Our related blog posts: {json.dumps(posts, ensure_ascii=False)}
+
+{_rules('en')}
+
+BANGLA ARTICLE:
+{final_bn}"""
+    return _clean_html(_gemini(prompt, temperature=0.5), 'en', _links(products, posts))
+
+
+def _seo_and_geo(job: BlogAiJob, kw: dict, bn: str, en: str) -> dict:
+    criteria = '\n'.join(f'- {key} (max {pts}): {desc}' for key, pts, desc in GEO_CRITERIA)
+    prompt = f"""For this blog article from {SHOP} on "{job.topic}", answer ONLY with JSON:
+{{
+  "title_bn": "Bangla title, under 70 characters, contains the focus keyword {kw['focus_keyword_bn']}",
+  "title_en": "English title, under 70 characters",
+  "seo_title_bn": "Bangla SEO title, max 60 characters, ends with | পূজারিঘর if it fits",
+  "seo_title_en": "English SEO title, max 60 characters, ends with | PujariGhar if it fits",
+  "meta_description_bn": "Bangla meta description, 130-160 characters, with the focus keyword and a reason to click",
+  "meta_description_en": "English meta description, 130-160 characters",
+  "geo": [{{"key": "criterion key", "score": number, "note": "one short Bangla sentence why"}}],
+  "cover_prompt": "60-90 English words describing a photorealistic blog cover photo for this topic: a real scene that fits the topic and occasion (festive Bangladeshi Hindu setting where it suits), the main subject in the CENTRE of a wide 16:9 frame with calm space on the left and right, warm natural light. No text, letters, logos or watermarks anywhere. No faces of deities drawn disrespectfully."
+}}
+Score the BANGLA article honestly against each GEO criterion (score from 0 to its max):
+{criteria}
+
+BANGLA ARTICLE:
+{bn}
+
+ENGLISH ARTICLE (first part):
+{en[:3000]}"""
+    data = _json(_gemini(prompt, as_json=True, temperature=0.3))
+    maxes = {k: pts for k, pts, _ in GEO_CRITERIA}
+    breakdown = []
+    for item in data.get('geo', []) if isinstance(data.get('geo'), list) else []:
+        key = str(item.get('key', ''))
+        if key in maxes and key not in {b['key'] for b in breakdown}:
+            try:
+                score = max(0, min(maxes[key], int(round(float(item.get('score', 0))))))
+            except (TypeError, ValueError):
+                score = 0
+            breakdown.append({'key': key, 'score': score, 'max': maxes[key], 'note': str(item.get('note', ''))[:200]})
+    data['geo'] = breakdown
+    data['geo_score'] = sum(b['score'] for b in breakdown) if breakdown else None
+    return data
+
+
+# ── Cover image ───────────────────────────────────────────────────────────────
+
+def _compress_cover(data: bytes) -> bytes:
+    """Centre-crop to 1980x960 and WebP-encode under 100 KB."""
+    img = Image.open(BytesIO(data)).convert('RGB')
+    target = COVER_W / COVER_H
+    w, h = img.size
+    if w / h > target:
+        nw = int(h * target)
+        img = img.crop(((w - nw) // 2, 0, (w - nw) // 2 + nw, h))
+    else:
+        nh = int(w / target)
+        img = img.crop((0, (h - nh) // 2, w, (h - nh) // 2 + nh))
+    # Full size first; only a very busy picture ever needs the smaller steps.
+    for width in (COVER_W, 1600, 1280, 1024, 800):
+        sized = img.resize((width, round(width / target)), Image.LANCZOS)
+        for quality in (82, 75, 68, 60, 52, 45, 38, 30):
+            buf = BytesIO()
+            sized.save(buf, 'WEBP', quality=quality, method=6)
+            if buf.tell() <= COVER_MAX_BYTES:
+                return buf.getvalue()
+    return buf.getvalue()
+
+
+def _cover_prompt_for(post: BlogPost) -> str:
+    text = re.sub(r'<[^>]+>', ' ', post.body_en or post.body_bn)[:1500]
+    data = _json(_gemini(f"""Answer ONLY with JSON {{"cover_prompt": "..."}}: 60-90 English words describing a photorealistic
+blog cover photo for this article from {SHOP}. Title: "{post.title_en or post.title_bn}". Article start: {text}
+A real scene that fits the topic and occasion (festive Bangladeshi Hindu setting where it suits), the main subject in the CENTRE of a wide 16:9 frame with calm space
+on the left and right, warm natural light. No text, letters, logos or watermarks.""", as_json=True, temperature=0.7))
+    return str(data.get('cover_prompt', ''))
+
+
+def _make_cover(prompt: str) -> bytes:
+    from api.services import social_image_service as sis
+
+    key = SiteSetting.get().agnes_api_key
+    if not key:
+        raise BlogAiError('Agnes API কী সেট করা নেই — কভার ছবি তৈরি হয়নি')
+    full = (f'{prompt}\n\nPhotorealistic editorial photography, rich detail, shallow depth of field. '
+            'Keep the main subject within the centre of the frame (the top and bottom edges will be cropped). '
+            'Absolutely no text, letters, numbers, logos or watermarks.')
+    try:
+        raw = sis.draw(key, full, '2K', '16:9')
+    except sis.ImageError as e:
+        raise BlogAiError(str(e))
+    return _compress_cover(raw)
+
+
+def _save_cover(job: BlogAiJob, post: BlogPost, prompt: str) -> None:
+    try:
+        data = _make_cover(prompt)
+    except BlogAiError as e:
+        job.cover_error = str(e)[:300]
+        return
+    except Exception as e:  # noqa: BLE001 — network etc.; the post still counts
+        logger.warning(f'Blog cover for {post.pk} failed: {e}')
+        job.cover_error = 'কভার ছবি তৈরি করা যায়নি — পরে "AI কভার" দিয়ে আবার চেষ্টা করুন'
+        return
+    if post.cover_image:
+        post.cover_image.delete(save=False)
+    post.cover_image.save(f'ai-{uuid4().hex[:12]}.webp', ContentFile(data), save=False)
+    post.save(update_fields=['cover_image', 'updated_at'])
+    job.cover_size_kb = round(len(data) / 1024)
+
+
+# ── Runner ────────────────────────────────────────────────────────────────────
+
+def _set_step(job: BlogAiJob, step: str) -> None:
+    job.step = step
+    BlogAiJob.objects.filter(pk=job.pk).update(step=step, updated_at=timezone.now())
+
+
+def _run_post(job: BlogAiJob) -> None:
+    _set_step(job, 'KEYWORDS')
+    kw = _keywords(job)
+    job.keywords = kw
+    BlogAiJob.objects.filter(pk=job.pk).update(keywords=kw)
+    products = _products(job.topic, kw['keywords_bn'] + kw['keywords_en'])
+    posts = _related_posts(job.topic, kw['keywords_bn'] + kw['keywords_en'])
+
+    _set_step(job, 'DRAFT')
+    draft = _draft(job, kw, products, posts)
+
+    _set_step(job, 'REVIEW')
+    fixes = _review(job, kw, draft, products)
+    job.review_notes = fixes
+
+    _set_step(job, 'FINAL')
+    bn = _final(job, kw, draft, fixes, products, posts) or draft
+
+    _set_step(job, 'ENGLISH')
+    en = _english(kw, bn, products, posts)
+
+    _set_step(job, 'SEO')
+    meta = _seo_and_geo(job, kw, bn, en)
+
+    _set_step(job, 'SAVING')
+    post = BlogPost.objects.create(
+        title_bn=str(meta.get('title_bn') or job.topic)[:300],
+        title_en=str(meta.get('title_en') or kw['focus_keyword_en'] or job.topic)[:300],
+        seo_title_bn=str(meta.get('seo_title_bn', ''))[:70],
+        seo_title_en=str(meta.get('seo_title_en', ''))[:70],
+        meta_description_bn=str(meta.get('meta_description_bn', ''))[:170],
+        meta_description_en=str(meta.get('meta_description_en', ''))[:170],
+        focus_keyword=kw['focus_keyword_bn'][:150],
+        body_bn=bn, body_en=en,
+        is_active=False,  # never auto-published
+        created_by=job.created_by,
+    )
+    job.post = post
+    job.geo_score = meta.get('geo_score')
+    job.geo_breakdown = meta.get('geo', [])
+    job.word_count_bn, job.word_count_en = _words(bn), _words(en)
+    BlogAiJob.objects.filter(pk=job.pk).update(post=post)
+
+    _set_step(job, 'COVER')
+    _save_cover(job, post, str(meta.get('cover_prompt') or job.topic))
+
+
+def _run_cover(job: BlogAiJob) -> None:
+    post = job.post
+    if not post:
+        raise BlogAiError('পোস্টটি আর নেই')
+    _set_step(job, 'COVER')
+    prompt = job.notes.strip() or _cover_prompt_for(post)
+    _save_cover(job, post, prompt)
+    if job.cover_error:
+        raise BlogAiError(job.cover_error)
+
+
+def run(pk) -> None:
+    job = BlogAiJob.objects.select_related('post', 'created_by').filter(pk=pk).first()
+    if not job:
+        return
+    error = ''
+    try:
+        (_run_cover if job.kind == BlogAiJob.KIND_COVER else _run_post)(job)
+    except BlogAiError as e:
+        error = str(e)
+    except Exception as e:  # noqa: BLE001
+        logger.error(f'Blog AI job {pk} failed: {e}', exc_info=True)
+        error = 'লেখা তৈরি করা যায়নি — আবার চেষ্টা করুন'
+    BlogAiJob.objects.filter(pk=pk).update(
+        status=BlogAiJob.STATUS_FAILED if error else BlogAiJob.STATUS_DONE,
+        error=error, step='' if not error else job.step,
+        review_notes=job.review_notes, geo_score=job.geo_score, geo_breakdown=job.geo_breakdown,
+        word_count_bn=job.word_count_bn, word_count_en=job.word_count_en,
+        cover_error=job.cover_error, cover_size_kb=job.cover_size_kb, post=job.post,
+        updated_at=timezone.now(),
+    )
+
+
+def start(job: BlogAiJob) -> None:
+    def _run():
+        close_old_connections()
+        try:
+            run(job.pk)
+        finally:
+            connection.close()
+    threading.Thread(target=_run, name='blog-ai', daemon=True).start()
+
+
+def fail_stuck() -> None:
+    """A job interrupted by a server restart (deploy) would otherwise spin forever."""
+    BlogAiJob.objects.filter(
+        status=BlogAiJob.STATUS_RUNNING, updated_at__lt=timezone.now() - STUCK_AFTER,
+    ).update(status=BlogAiJob.STATUS_FAILED, error='মাঝপথে থেমে গেছে (সার্ভার রিস্টার্ট) — আবার চেষ্টা করুন')
+
+
+def used_today() -> int:
+    return BlogAiJob.objects.filter(kind=BlogAiJob.KIND_POST, created_at__date=timezone.localdate()).count()

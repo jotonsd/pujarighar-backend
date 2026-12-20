@@ -2509,6 +2509,46 @@ class BlogPost(BaseModel):
         super().save(*args, **kwargs)
 
 
+class BlogAiJob(BaseModel):
+    """One AI writing run for the blog (api/services/blog_ai_service.py):
+    topic -> keyword research -> draft -> review -> final (BN + EN) -> SEO
+    fields + GEO score -> cover image, saved as an unpublished BlogPost.
+    A COVER job only (re)makes the cover of an existing post. Runs in a
+    background thread; the admin page polls this row for progress."""
+    KIND_POST  = 'POST'
+    KIND_COVER = 'COVER'
+    KIND_CHOICES = [(KIND_POST, 'Full post'), (KIND_COVER, 'Cover only')]
+
+    STATUS_RUNNING = 'RUNNING'
+    STATUS_DONE    = 'DONE'
+    STATUS_FAILED  = 'FAILED'
+    STATUS_CHOICES = [(STATUS_RUNNING, 'Running'), (STATUS_DONE, 'Done'), (STATUS_FAILED, 'Failed')]
+
+    kind    = models.CharField(max_length=10, choices=KIND_CHOICES, default=KIND_POST)
+    topic   = models.CharField(max_length=300, blank=True, default='')
+    notes   = models.TextField(blank=True, default='')
+    status  = models.CharField(max_length=10, choices=STATUS_CHOICES, default=STATUS_RUNNING)
+    # Current step code (KEYWORDS, DRAFT, REVIEW, FINAL, ENGLISH, SEO, COVER, SAVING).
+    step    = models.CharField(max_length=20, blank=True, default='')
+    error   = models.TextField(blank=True, default='')
+    # The cover failing doesn't fail the post — the reason is kept here.
+    cover_error = models.CharField(max_length=300, blank=True, default='')
+
+    keywords      = models.JSONField(default=dict, blank=True)
+    review_notes  = models.JSONField(default=list, blank=True)
+    geo_score     = models.PositiveSmallIntegerField(null=True, blank=True)
+    geo_breakdown = models.JSONField(default=list, blank=True)
+    word_count_bn = models.PositiveIntegerField(default=0)
+    word_count_en = models.PositiveIntegerField(default=0)
+    cover_size_kb = models.PositiveIntegerField(null=True, blank=True)
+
+    post       = models.ForeignKey(BlogPost, null=True, blank=True, on_delete=models.SET_NULL, related_name='ai_jobs')
+    created_by = models.ForeignKey(User, null=True, blank=True, on_delete=models.SET_NULL)
+
+    class Meta:
+        ordering = ['-created_at']
+
+
 # ─── Partner API ──────────────────────────────────────────────────────────────
 
 class ApiPartner(BaseModel):
