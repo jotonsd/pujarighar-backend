@@ -190,8 +190,13 @@ REST_FRAMEWORK = {
 }
 
 SIMPLE_JWT = {
-    'ACCESS_TOKEN_LIFETIME':  timedelta(hours=1),
-    'REFRESH_TOKEN_LIFETIME': timedelta(days=7),
+    # Login stays valid for 7 days without needing a refresh. The refresh
+    # token must outlive it (30 days): otherwise both would expire on the
+    # same day and an active user would be logged out every 7 days, since
+    # the refresh (which rotates and extends the session) would never run
+    # before the refresh token itself had expired.
+    'ACCESS_TOKEN_LIFETIME':  timedelta(days=7),
+    'REFRESH_TOKEN_LIFETIME': timedelta(days=30),
     'ROTATE_REFRESH_TOKENS':  True,
     'BLACKLIST_AFTER_ROTATION': True,
     'AUTH_HEADER_TYPES': ('Bearer',),
