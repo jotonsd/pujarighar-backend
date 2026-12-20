@@ -374,6 +374,15 @@ urlpatterns = [
     path('analytics/seo/pagespeed/',          views.pagespeed_seo,         name='analytics-seo-pagespeed'),
     path('analytics/seo/pagespeed/refresh/',  views.pagespeed_seo_refresh, name='analytics-seo-pagespeed-refresh'),
     path('analytics/ai-citation/',            views.ai_citation_check,     name='analytics-ai-citation'),
+    path('analytics/play/status/',            views.play_status,           name='analytics-play-status'),
+    path('analytics/play/apps/',              views.play_apps,             name='analytics-play-apps'),
+    path('analytics/play/select/',            views.play_select,           name='analytics-play-select'),
+    path('analytics/play/vitals/',            views.play_vitals,           name='analytics-play-vitals'),
+    path('analytics/play/stats/',             views.play_stats,            name='analytics-play-stats'),
+    path('analytics/play/reviews/',           views.play_reviews,          name='analytics-play-reviews'),
+    path('analytics/play/reviews/<str:review_id>/reply/', views.play_review_reply, name='analytics-play-review-reply'),
+    path('analytics/play/releases/',          views.play_releases,         name='analytics-play-releases'),
+    path('analytics/play/business/',          views.play_business,         name='analytics-play-business'),
 
     # ─── Courier ────────────────────────────────────────────────────────────────
     path('courier/providers/',                    views.providers,                 name='courier-providers'),

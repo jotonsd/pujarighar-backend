@@ -106,6 +106,8 @@ from .analytics_views import (
     google_connect_url, google_callback, google_status, google_properties,
     google_select, google_disconnect, traffic_metrics, home_snapshot, sales_metrics, seo_metrics,
     pagespeed_seo, pagespeed_seo_refresh, realtime_metrics, ai_citation_check,
+    play_status, play_apps, play_select, play_vitals, play_stats, play_reviews, play_review_reply,
+    play_releases, play_business,
 )
 from .courier_views import (
     providers, update_provider, regenerate_webhook_secret, provider_logo, delivery_partners,

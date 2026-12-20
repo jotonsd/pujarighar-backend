@@ -29,7 +29,13 @@ logger = logging.getLogger(__name__)
 SCOPES = [
     'https://www.googleapis.com/auth/analytics.readonly',
     'https://www.googleapis.com/auth/webmasters.readonly',
+    # Google Play Console (Analytics -> App tab): vitals, reviews + reply,
+    # release tracks, and the daily install/rating report files.
+    'https://www.googleapis.com/auth/playdeveloperreporting',
+    'https://www.googleapis.com/auth/androidpublisher',
+    'https://www.googleapis.com/auth/devstorage.read_only',
 ]
+PLAY_SCOPES = SCOPES[2:]
 
 CACHE_TIMEOUT = 900  # 15 minutes — Google Analytics/Search Console APIs are rate-limited
 PSI_CACHE_TIMEOUT = 86400  # 24 hours — a Lighthouse run is slow (~10-20s) and site SEO health doesn't change minute to minute
@@ -95,7 +101,10 @@ class GoogleAnalyticsService:
             token_uri='https://oauth2.googleapis.com/token',
             client_id=settings.GOOGLE_ANALYTICS_CLIENT_ID,
             client_secret=settings.GOOGLE_ANALYTICS_CLIENT_SECRET,
-            scopes=SCOPES,
+            # The scopes this connection was actually granted — asking a
+            # refresh for scopes added later (Play) would fail with
+            # invalid_scope and break GA too until the user reconnects.
+            scopes=integration.scopes.split() or SCOPES,
         )
 
         # Refresh if expired/near-expiry so the token stored below stays fresh.
@@ -117,6 +126,8 @@ class GoogleAnalyticsService:
         integration.ga4_property_id = ''
         integration.ga4_property_name = ''
         integration.gsc_site_url = ''
+        integration.play_package_name = ''
+        integration.play_bucket = ''
         integration.save()
 
     def get_status(self) -> dict:

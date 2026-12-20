@@ -221,3 +221,88 @@ def ai_citation_check(request):
     except Exception as e:
         logger.exception('Failed to run AI citation check')
         return ApiResponse(message=str(e), errors=str(e), status_code=502)
+
+
+# ─── Google Play Console (Analytics -> App tab) ───────────────────────────────
+
+def _play(fn, what: str):
+    """Run a Play call; turn its known failures into readable 400s."""
+    from api.services.play_console_service import PlayError
+    try:
+        return ApiResponse(message=f'{what} retrieved', data=fn())
+    except GoogleNotConnectedError as e:
+        return ApiResponse(message=str(e), errors=str(e), status_code=400)
+    except PlayError as e:
+        return ApiResponse(message=str(e), errors=str(e), status_code=400)
+    except Exception as e:
+        logger.exception(f'Google Play {what} failed')
+        return ApiResponse(message=f'Failed to fetch {what}', errors=str(e), status_code=502)
+
+
+@api_view(['GET'])
+@permission_classes([IsAuthenticated, has_permission('analytics', 'view')])
+def play_status(request):
+    from api.services import play_console_service as play
+    return ApiResponse(message='Status retrieved', data=play.status())
+
+
+@api_view(['GET'])
+@permission_classes([IsAuthenticated, has_permission('analytics', 'view')])
+def play_apps(request):
+    from api.services import play_console_service as play
+    return _play(play.list_apps, 'Play apps')
+
+
+@api_view(['POST'])
+@permission_classes([IsAuthenticated, has_permission('analytics', 'edit')])
+def play_select(request):
+    from api.services import play_console_service as play
+    package_name = (request.data.get('package_name') or '').strip()
+    if not package_name:
+        return ApiResponse(message='package_name is required', errors={'package_name': 'অ্যাপ বাছাই করুন'}, status_code=422)
+    return ApiResponse(message='App selected', data=play.select(package_name, request.data.get('bucket') or ''))
+
+
+@api_view(['GET'])
+@permission_classes([IsAuthenticated, has_permission('analytics', 'view')])
+def play_vitals(request):
+    from api.services import play_console_service as play
+    from_str, to_str = _date_range(request)
+    return _play(lambda: play.vitals(from_str, to_str), 'App vitals')
+
+
+@api_view(['GET'])
+@permission_classes([IsAuthenticated, has_permission('analytics', 'view')])
+def play_stats(request):
+    from api.services import play_console_service as play
+    from_str, to_str = _date_range(request)
+    return _play(lambda: play.stats(from_str, to_str), 'App stats')
+
+
+@api_view(['GET'])
+@permission_classes([IsAuthenticated, has_permission('analytics', 'view')])
+def play_reviews(request):
+    from api.services import play_console_service as play
+    return _play(play.reviews, 'App reviews')
+
+
+@api_view(['POST'])
+@permission_classes([IsAuthenticated, has_permission('analytics', 'edit')])
+def play_review_reply(request, review_id):
+    from api.services import play_console_service as play
+    return _play(lambda: play.reply(review_id, request.data.get('text') or '') or {'ok': True}, 'Reply')
+
+
+@api_view(['GET'])
+@permission_classes([IsAuthenticated, has_permission('analytics', 'view')])
+def play_releases(request):
+    from api.services import play_console_service as play
+    return _play(play.releases, 'App releases')
+
+
+@api_view(['GET'])
+@permission_classes([IsAuthenticated, has_permission('analytics', 'view')])
+def play_business(request):
+    from api.services import play_console_service as play
+    from_str, to_str = _date_range(request)
+    return _play(lambda: play.business(from_str, to_str), 'App business')

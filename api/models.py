@@ -2329,6 +2329,11 @@ class GoogleIntegration(models.Model):
     ga4_property_id        = models.CharField(max_length=64, blank=True, default='')
     ga4_property_name      = models.CharField(max_length=255, blank=True, default='')
     gsc_site_url           = models.CharField(max_length=500, blank=True, default='')
+    # Google Play Console (Analytics -> App tab): which app, and the bucket
+    # Play drops its daily install/rating CSV reports into
+    # (Play Console -> Download reports -> "Cloud Storage URI").
+    play_package_name      = models.CharField(max_length=255, blank=True, default='')
+    play_bucket            = models.CharField(max_length=255, blank=True, default='')
     updated_at             = models.DateTimeField(auto_now=True)
 
     class Meta:
