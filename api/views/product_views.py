@@ -86,8 +86,9 @@ def list_products(request):
             personalize_user=None if is_staff else user,
             personalize_guest_id='' if is_staff else guest_id,
             channel=channel,
-            # Opt-in only — admin Product List and POS keep one row per
-            # product; only the storefront grids pass this explicitly.
+            # Opt-in only — the admin Product List keeps one row per
+            # product; the storefront grids and the POS product grid pass
+            # this explicitly.
             expand_variants=request.query_params.get('expand_variants', '').lower() == 'true',
         )
         page_data, pagination = paginate_queryset(qs, request)

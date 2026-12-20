@@ -58,12 +58,26 @@ def export_product_images_zip(request):
             status_code=422,
         )
 
+    # Optional: the exact images the admin ticked in the preview. Omitted =
+    # every image of the selected products (the old behaviour). Always
+    # scoped to product_ids too, and the stock checks below still apply, so
+    # an id can never pull in an out-of-stock or unrelated product's photo.
+    image_ids = request.data.get('image_ids')
+    if image_ids is not None and (not isinstance(image_ids, list) or not image_ids):
+        return ApiResponse(
+            message='Validation failed',
+            errors={'image_ids': 'Provide a non-empty list of image IDs'},
+            status_code=422,
+        )
+
     images = (
         ProductImage.objects
         .filter(product_id__in=product_ids)
         .select_related('product')
         .order_by('product__name_en', 'order')
     )
+    if image_ids is not None:
+        images = images.filter(id__in=image_ids)
     if not images:
         return ApiResponse(message='No images found for the selected products', errors='Not found', status_code=404)
 
@@ -73,6 +87,7 @@ def export_product_images_zip(request):
     # two products sharing a name never collide and photos stay sortable/
     # identifiable even once extracted loose.
     used_names = {}
+    added = 0
     with zipfile.ZipFile(buffer, 'w', zipfile.ZIP_DEFLATED) as zf:
         for img in images:
             if not img.image:
@@ -96,8 +111,14 @@ def export_product_images_zip(request):
             try:
                 with img.image.open('rb') as f:
                     zf.writestr(arcname, f.read())
+                added += 1
             except (FileNotFoundError, ValueError) as e:
                 logger.warning(f'Skipping missing product image file for product {img.product_id}: {e}')
+
+    # Every candidate was out of stock / missing on disk — an empty ZIP
+    # would just look like a broken download.
+    if added == 0:
+        return ApiResponse(message='No in-stock images for the selection', errors='Not found', status_code=404)
 
     response = HttpResponse(buffer.getvalue(), content_type='application/zip')
     response['Content-Disposition'] = 'attachment; filename="product-images.zip"'
