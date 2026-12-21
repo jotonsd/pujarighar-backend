@@ -22,6 +22,18 @@ def _safe_filename_part(value: str) -> str:
     return cleaned or 'product'
 
 
+def _has_stock(product) -> bool:
+    """Anything of this product left to sell? A variant product's own
+    stock_on_hand can stay positive (stock booked before variants existed)
+    while every variant is at 0 — and only variants can be bought — so it
+    counts as in stock only if one of its active variants is. Mirrors the
+    frontend's utils/stock.ts hasSellableStock."""
+    variants = list(product.variants.filter(is_active=True))
+    if variants:
+        return any(v.stock_on_hand > 0 for v in variants)
+    return product.stock_on_hand > 0
+
+
 def _image_variant_in_stock(img: ProductImage) -> bool:
     # An image tagged with a visual attribute value (e.g. a specific color)
     # represents just that one color/variant group, not the whole product —
@@ -89,16 +101,17 @@ def export_product_images_zip(request):
     used_names = {}
     added = 0
     with zipfile.ZipFile(buffer, 'w', zipfile.ZIP_DEFLATED) as zf:
+        in_stock = {}  # product id -> _has_stock, so it's worked out once per product
         for img in images:
             if not img.image:
                 continue
-            # A plain (non-variant) product's own stock_on_hand already IS
-            # the whole picture — skip its images outright once that hits
-            # zero. A variant product's own stock_on_hand is an aggregate
-            # across every variant, so it can stay positive even when THIS
-            # photo's specific color/variant is sold out — that case is
-            # handled separately, per-image, by _image_variant_in_stock.
-            if img.product.stock_on_hand <= 0:
+            # Nothing left to sell (for a variant product: every variant at
+            # 0) -> skip all its photos. A product with SOME stock can still
+            # have THIS photo's own color/variant sold out — that's checked
+            # per image by _image_variant_in_stock.
+            if img.product_id not in in_stock:
+                in_stock[img.product_id] = _has_stock(img.product)
+            if not in_stock[img.product_id]:
                 continue
             if not _image_variant_in_stock(img):
                 continue
