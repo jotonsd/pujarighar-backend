@@ -124,6 +124,7 @@ from .blog_views import (
 from .blog_ai_views import (
     blog_ai_generate, blog_ai_cover, blog_ai_jobs, blog_ai_job, blog_ai_job_delete,
 )
+from .blog_facebook_views import blog_facebook_info, blog_facebook_caption, blog_facebook_share
 from .role_views import (
     list_roles, list_permissions, create_role, update_role, delete_role,
 )
