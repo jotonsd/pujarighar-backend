@@ -889,6 +889,9 @@ PAYMENT_STATUS_CHOICES = [
     # Manual QR order created, receipt uploaded, awaiting admin review —
     # see ManualPaymentProof. Reverts to UNPAID if admin rejects the receipt.
     ('PENDING_VERIFICATION', 'যাচাই বাকি'),
+    # Staff recorded some, but not all, of the money (e.g. a bKash advance
+    # on a COD order) — see OrderPayment. Only ever set from the admin panel.
+    ('PARTIAL', 'আংশিক পরিশোধিত'),
 ]
 
 ORDER_SOURCE_CHOICES = [
@@ -960,6 +963,9 @@ class SalesOrder(BaseModel):
     shipping_post_code  = models.CharField(max_length=10)
     payment_method      = models.CharField(max_length=10, choices=PAYMENT_METHOD_CHOICES, default='COD')
     payment_status      = models.CharField(max_length=25, choices=PAYMENT_STATUS_CHOICES, default='UNPAID')
+    # Sum of the OrderPayment rows staff recorded before delivery (advances).
+    # Kept in step by OrderPaymentService; the courier collects only what's left.
+    amount_paid         = models.DecimalField(max_digits=12, decimal_places=2, default=0)
     subtotal            = models.DecimalField(max_digits=12, decimal_places=2)
     discount_amount     = models.DecimalField(max_digits=12, decimal_places=2, default=0)
     # Portion of discount_amount that's a manually-applied staff/POS discount
@@ -1052,6 +1058,50 @@ class SalesOrder(BaseModel):
 
     def can_transition_to(self, new_status: str) -> bool:
         return new_status in ALLOWED_TRANSITIONS.get(self.status, [])
+
+    @property
+    def amount_due(self):
+        """What the customer still owes. 0 once PAID (the full amount is in)."""
+        from decimal import Decimal
+        if self.payment_status == 'PAID':
+            return Decimal('0')
+        return max(Decimal('0'), (self.grand_total or Decimal('0')) - (self.amount_paid or Decimal('0')))
+
+    @property
+    def cod_collect_amount(self):
+        """What a courier should collect at the door: the whole total for an
+        unpaid COD order, only the rest after a recorded advance, else nothing."""
+        from decimal import Decimal
+        if self.payment_method == 'COD' and self.payment_status in ('UNPAID', 'PARTIAL'):
+            return self.amount_due
+        return Decimal('0')
+
+
+class OrderPayment(BaseModel):
+    """Money staff recorded against an order before it was delivered — e.g. a
+    ৳200 bKash advance on a COD order. Admin-only (customers can't pay part of
+    an order on the website or app). Each one is booked as cash in and held as
+    "Customer Advance" (2150) until delivery turns it into the sale; removing
+    one before then reverses that booking (refund / mistake)."""
+    METHOD_CHOICES = [
+        ('BKASH', 'বিকাশ'),
+        ('NAGAD', 'নগদ'),
+        ('BANGLA_QR', 'বাংলা QR'),
+        ('BANK', 'ব্যাংক ট্রান্সফার'),
+    ]
+    order       = models.ForeignKey(SalesOrder, on_delete=models.CASCADE, related_name='payments')
+    amount      = models.DecimalField(max_digits=12, decimal_places=2)
+    method      = models.CharField(max_length=10, choices=METHOD_CHOICES, default='BKASH')
+    reference   = models.CharField(max_length=100, blank=True, default='')  # transaction ID
+    note        = models.CharField(max_length=300, blank=True, default='')
+    receipt     = models.ImageField(upload_to='order_payment_receipts/', null=True, blank=True)  # screenshot of the bKash/bank SMS
+    received_by = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, related_name='order_payments')
+
+    class Meta:
+        ordering = ['created_at']
+
+    def __str__(self):
+        return f'{self.order.order_number} ৳{self.amount} {self.method}'
 
 
 class SalesOrderItem(models.Model):
@@ -1311,6 +1361,7 @@ class JournalEntry(models.Model):
         ('LOAN_PRINCIPAL',   'ঋণ পরিশোধ'),
         ('PARTNER_COMMISSION', 'API পার্টনার কমিশন'),
         ('PARTNER_PAYOUT',     'API পার্টনার কমিশন পরিশোধ'),
+        ('ORDER_ADVANCE',      'অর্ডার অগ্রিম'),
     ])
     # Generic reference to whatever this entry is about — order id, movement
     # id, payment id, etc. depending on reference_type. Not a real FK: the

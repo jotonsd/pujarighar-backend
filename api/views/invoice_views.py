@@ -165,7 +165,12 @@ def _build_html(order: SalesOrder, lang: str, is_admin: bool = False, page_size:
         payment_label = t('পেইড', 'Paid')
     else:
         payment_label = t('ক্যাশ অন ডেলিভারি', 'Cash on Delivery') if order.payment_method == 'COD' else t('অনলাইন', 'Online')
-    paid_stamp    = f'<span class="stamp-paid">{t("পেইড","PAID")}</span>' if order.payment_status == 'PAID' else f'<span class="stamp-unpaid">{t("অপরিশোধিত","UNPAID")}</span>'
+    if order.payment_status == 'PAID':
+        paid_stamp = f'<span class="stamp-paid">{t("পেইড","PAID")}</span>'
+    elif order.payment_status == 'PARTIAL':
+        paid_stamp = f'<span class="stamp-unpaid">{t("আংশিক পরিশোধিত","PARTLY PAID")}</span>'
+    else:
+        paid_stamp = f'<span class="stamp-unpaid">{t("অপরিশোধিত","UNPAID")}</span>'
 
     # ── Item rows ─────────────────────────────────────────────────────────────
     rows_html = ''
@@ -223,6 +228,17 @@ def _build_html(order: SalesOrder, lang: str, is_admin: bool = False, page_size:
         <tr class="grand-row">
             <td class="tot-label"><b>{t('সর্বমোট', 'Total Payable')}</b></td>
             <td class="tot-val grand-val">৳ {_fmt(order.grand_total)}</td>
+        </tr>"""
+    # Part paid in advance — show what's in and what the courier collects.
+    if order.payment_status == 'PARTIAL':
+        totals_html += f"""
+        <tr>
+            <td class="tot-label">{t('অগ্রিম পরিশোধিত', 'Paid in advance')}</td>
+            <td class="tot-val">− ৳ {_fmt(order.amount_paid)}</td>
+        </tr>
+        <tr class="grand-row">
+            <td class="tot-label"><b>{t('বাকি (ডেলিভারিতে দিন)', 'Due on delivery')}</b></td>
+            <td class="tot-val grand-val">৳ {_fmt(order.amount_due)}</td>
         </tr>"""
 
     # ── Below-totals messages ─────────────────────────────────────────────────
@@ -549,6 +565,9 @@ def _build_thermal_html(order: SalesOrder, lang: str, is_admin: bool = False) ->
     paid_html = ''
     if order.payment_status == 'PAID':
         paid_html = f'<div class="tot-row"><span>{t("পেইড","Paid")}</span><span>৳ {_fmt(order.grand_total)}</span></div>'
+    elif order.payment_status == 'PARTIAL':
+        paid_html = (f'<div class="tot-row"><span>{t("অগ্রিম পরিশোধিত","Paid in advance")}</span><span>৳ {_fmt(order.amount_paid)}</span></div>'
+                     f'<div class="tot-row grand"><span>{t("বাকি","Due")}</span><span>৳ {_fmt(order.amount_due)}</span></div>')
 
     msg_parts = []
     if breakdown.total_savings > 0:

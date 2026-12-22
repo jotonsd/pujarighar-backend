@@ -272,8 +272,8 @@ class OrderService:
                     delivery_expense = delivery_expense_by_order[order.id]
                 else:
                     delivery_expense = order.delivery_charge or Decimal('0')
-                    if order.payment_method == 'COD' and order.payment_status == 'UNPAID' and avg_cod_fee_percent:
-                        delivery_expense += (order.grand_total * avg_cod_fee_percent / 100).quantize(Decimal('0.01'))
+                    if order.cod_collect_amount > 0 and avg_cod_fee_percent:
+                        delivery_expense += (order.cod_collect_amount * avg_cod_fee_percent / 100).quantize(Decimal('0.01'))
 
                 gateway_charge = order.gateway_charge_amount or Decimal('0')
                 tax = order.tax_amount or Decimal('0')
@@ -404,7 +404,7 @@ class OrderService:
         order = self._transition(order, 'DELIVERED', user)
         order.delivery.delivered_at = timezone.now()
         order.delivery.save(update_fields=['delivered_at'])
-        if order.payment_method == 'COD' and order.payment_status == 'UNPAID':
+        if order.payment_method == 'COD' and order.payment_status in ('UNPAID', 'PARTIAL'):
             order.payment_status = 'PAID'
             order.save(update_fields=['payment_status'])
         # Also check for an existing SALE entry (POS non-COD posts one
@@ -996,7 +996,7 @@ class OrderService:
         else:
             # Fresh from ON_THE_WAY — nothing posted yet, so post one
             # payment journal scoped to what was actually delivered.
-            if order.payment_method == 'COD' and order.payment_status == 'UNPAID':
+            if order.payment_method == 'COD' and order.payment_status in ('UNPAID', 'PARTIAL'):
                 order.payment_status = 'PAID'
                 order.save(update_fields=['payment_status'])
             # Same SALE-aware guard as deliver() — a POS non-COD order could
@@ -1186,8 +1186,13 @@ class OrderService:
             created_by=user, is_posted=True,
         )
         cb_used = Decimal(str(order.cashback_used or 0))
+        # A recorded advance (OrderPayment) was already booked as cash in, held
+        # on 2150 Customer Advance — it pays this part, only the rest is new cash.
+        from api.services.order_payment_service import advance_to_apply
+        advance = advance_to_apply(order, order.grand_total)
         lines = [
-            ('1000', order.grand_total,                    Decimal('0')),  # Dr Cash (already net of cashback)
+            ('1000', order.grand_total - advance,          Decimal('0')),  # Dr Cash (already net of cashback)
+            ('2150', advance,                              Decimal('0')),  # Dr Customer Advance (used up)
             ('5000', cogs,                                 Decimal('0')),  # Dr COGS
             ('4000', Decimal('0'),                         revenue),       # Cr Revenue
             ('4200', Decimal('0'), Decimal(str(order.delivery_charge))),   # Cr Delivery Income
@@ -1706,8 +1711,11 @@ class OrderService:
             description_en=f'Partial Payment — {order.order_number}',
             created_by=user, is_posted=True,
         )
+        from api.services.order_payment_service import advance_to_apply
+        advance = advance_to_apply(order, cash_received)
         lines = [
-            ('1000', cash_received,   Decimal('0')),                        # Dr Cash (delivered slice + delivery fee)
+            ('1000', cash_received - advance, Decimal('0')),                # Dr Cash (delivered slice + delivery fee)
+            ('2150', advance,         Decimal('0')),                        # Dr Customer Advance (used up)
             ('5000', delivered_cogs,  Decimal('0')),                        # Dr COGS (delivered slice only)
             ('4000', Decimal('0'),    delivered_revenue),                   # Cr Revenue (delivered slice only)
             ('4200', Decimal('0'),    Decimal(str(order.delivery_charge))), # Cr Delivery Income

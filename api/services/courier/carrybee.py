@@ -70,7 +70,7 @@ class CarrybeeCourierService(BaseCourierService):
         address = ', '.join(p for p in address_parts if p)
         # Every amount in this codebase is ceiled, never floored/truncated —
         # same reasoning as pathao.py/steadfast.py's own create_order.
-        raw_amount = order.grand_total if (order.payment_method == 'COD' and order.payment_status == 'UNPAID') else Decimal('0')
+        raw_amount = order.cod_collect_amount  # whole total, or only the rest after a recorded advance
         collectable_amount = int(raw_amount.quantize(Decimal('1'), rounding=ROUND_CEILING))
         items = order.items.select_related('product').all()
         item_description = ', '.join(

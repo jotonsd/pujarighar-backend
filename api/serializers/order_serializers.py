@@ -172,13 +172,15 @@ class SalesOrderSerializer(serializers.ModelSerializer):
     exchanged_from       = serializers.SerializerMethodField()
     net_profit          = serializers.SerializerMethodField()
     manual_payment_proof = serializers.SerializerMethodField()
+    amount_due          = serializers.DecimalField(max_digits=12, decimal_places=2, read_only=True)
+    transactions        = serializers.SerializerMethodField()
 
     class Meta:
         model  = SalesOrder
         fields = [
             'id', 'order_number', 'customer', 'customer_email', 'is_guest', 'status', 'status_label', 'status_label_en',
             'source',
-            'payment_method', 'payment_status', 'manual_payment_proof',
+            'payment_method', 'payment_status', 'manual_payment_proof', 'amount_paid', 'amount_due', 'transactions',
             'shipping_name_bn', 'shipping_name_en', 'shipping_phone',
             'shipping_address_bn', 'shipping_address_en',
             'shipping_district', 'shipping_thana', 'shipping_post_code',
@@ -189,6 +191,16 @@ class SalesOrderSerializer(serializers.ModelSerializer):
             'created_at', 'updated_at',
         ]
         read_only_fields = ['id', 'order_number', 'created_at', 'updated_at']
+
+    def get_transactions(self, obj):
+        """All money in on this order (recorded payments, QR, online, COD) —
+        staff only: it carries staff names and receipts."""
+        request = self.context.get('request')
+        user = getattr(request, 'user', None)
+        if not user or not user.is_authenticated or user.role.code in ('CUSTOMER', 'DELIVERY'):
+            return []
+        from api.services.order_payment_service import transactions
+        return transactions(obj, request)
 
     def get_manual_payment_proof(self, obj):
         proof = getattr(obj, 'manual_payment_proof', None)
@@ -263,12 +275,12 @@ class SalesOrderSerializer(serializers.ModelSerializer):
             # providers are currently active as the best available guess
             # (most shops only run one at a time, in which case this is
             # just that one provider's own rate).
-            if obj.payment_method == 'COD' and obj.payment_status == 'UNPAID':
+            if obj.payment_method == 'COD' and obj.payment_status in ('UNPAID', 'PARTIAL'):
                 from api.models import CourierProvider
                 rates = list(CourierProvider.objects.filter(is_active=True).values_list('cod_fee_percent', flat=True))
                 if rates:
                     avg_cod_fee_percent = sum(rates, Decimal('0')) / len(rates)
-                    delivery_expense += (obj.grand_total * avg_cod_fee_percent / 100).quantize(Decimal('0.01'))
+                    delivery_expense += (obj.cod_collect_amount * avg_cod_fee_percent / 100).quantize(Decimal('0.01'))
 
         gateway_charge = obj.gateway_charge_amount or Decimal('0')
         tax = obj.tax_amount or Decimal('0')

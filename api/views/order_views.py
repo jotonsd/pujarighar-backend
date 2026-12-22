@@ -358,6 +358,45 @@ def mark_cod_paid(request, pk):
 
 @api_view(['POST'])
 @permission_classes([IsAuthenticated, has_permission('orders', 'edit')])
+def add_order_payment(request, pk):
+    """Record part of the money (e.g. a bKash advance) on a COD order — admin only."""
+    from api.services import order_payment_service as ops
+    try:
+        order = _svc.get_order(pk)
+    except (SalesOrder.DoesNotExist, ValueError, ValidationError):
+        return ApiResponse(message='Order not found', errors='Not found', status_code=404)
+    d = request.data
+    try:
+        ops.add_payment(order, request.user, d.get('amount'), d.get('method') or 'BKASH',
+                        d.get('reference') or '', d.get('note') or '', receipt=request.FILES.get('receipt'))
+        order = _svc.get_order(pk)
+        return ApiResponse(message='Payment recorded', data=SalesOrderSerializer(order, context={'request': request}).data)
+    except Exception as e:
+        return api_error(e)
+
+
+@api_view(['DELETE'])
+@permission_classes([IsAuthenticated, has_permission('orders', 'edit')])
+def delete_order_payment(request, pk, payment_id):
+    from api.models import OrderPayment
+    from api.services import order_payment_service as ops
+    try:
+        order = _svc.get_order(pk)
+    except (SalesOrder.DoesNotExist, ValueError, ValidationError):
+        return ApiResponse(message='Order not found', errors='Not found', status_code=404)
+    payment = OrderPayment.objects.filter(pk=payment_id, order=order).first()
+    if not payment:
+        return ApiResponse(message='Payment not found', errors='Not found', status_code=404)
+    try:
+        ops.remove_payment(payment, request.user)
+        order = _svc.get_order(pk)
+        return ApiResponse(message='Payment removed', data=SalesOrderSerializer(order, context={'request': request}).data)
+    except Exception as e:
+        return api_error(e)
+
+
+@api_view(['POST'])
+@permission_classes([IsAuthenticated, has_permission('orders', 'edit')])
 def verify_manual_payment(request, pk):
     try:
         order = _svc.get_order(pk)
@@ -396,6 +435,8 @@ def send_payment_link(request, pk):
         return ApiResponse(message='Order not found', errors='Not found', status_code=404)
     if order.payment_status == 'PAID':
         return ApiResponse(message='Order already paid', errors='Order already paid', status_code=422)
+    if order.payment_status == 'PARTIAL':
+        return ApiResponse(message='Partly paid order', errors='এই অর্ডারের কিছু টাকা আগেই নেওয়া হয়েছে — বাকিটা ডেলিভারিতে নিন', status_code=422)
     if order.status in ('CANCELLED', 'RETURNED'):
         return ApiResponse(message='Order is cancelled/returned', errors='Order is cancelled/returned', status_code=422)
     enabled = set(PaymentMethod.objects.filter(code__in=('MANUAL_QR', 'SSLCOMMERZ'), is_enabled=True).values_list('code', flat=True))
@@ -712,7 +753,7 @@ def pay_order(request, pk):
 
     if order.is_guest or order.customer != request.user:
         return ApiResponse(message="Permission denied", errors="Forbidden", status_code=403)
-    if order.payment_status == 'PAID':
+    if order.payment_status in ('PAID', 'PARTIAL'):
         return ApiResponse(message="Already paid", errors="This order is already paid", status_code=400)
     if order.status in ('CANCELLED', 'RETURNED', 'EXCHANGED'):
         return ApiResponse(message="Cannot pay for this order", errors="Invalid order status", status_code=400)

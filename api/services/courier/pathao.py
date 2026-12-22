@@ -138,7 +138,7 @@ class PathaoCourierService(BaseCourierService):
         # else, while the courier only collected/recorded 779. Every amount
         # in this codebase is ceiled, never floored/truncated, so this must
         # match.
-        raw_amount = order.grand_total if (order.payment_method == 'COD' and order.payment_status == 'UNPAID') else Decimal('0')
+        raw_amount = order.cod_collect_amount  # whole total, or only the rest after a recorded advance
         amount_to_collect = int(raw_amount.quantize(Decimal('1'), rounding=ROUND_CEILING))
         items = order.items.select_related('product').all()
         item_description = ', '.join(
