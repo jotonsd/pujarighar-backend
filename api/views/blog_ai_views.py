@@ -19,16 +19,26 @@ class BlogAiJobSerializer(serializers.ModelSerializer):
     post_cover = serializers.ImageField(source='post.cover_image', read_only=True, default=None)
     product_name_bn = serializers.CharField(source='product.name_bn', read_only=True, default=None)
     product_name_en = serializers.CharField(source='product.name_en', read_only=True, default=None)
+    cover_urls = serializers.SerializerMethodField()
 
     class Meta:
         model = BlogAiJob
         fields = [
             'id', 'kind', 'topic', 'notes', 'status', 'step', 'step_label', 'detail', 'error', 'cover_error',
             'keywords', 'review_notes', 'geo_score', 'geo_breakdown',
-            'word_count_bn', 'word_count_en', 'cover_size_kb',
+            'word_count_bn', 'word_count_en', 'cover_size_kb', 'cover_urls', 'cover_choice',
             'post', 'post_title_bn', 'post_title_en', 'post_cover',
             'product', 'product_name_bn', 'product_name_en', 'created_at', 'updated_at',
         ]
+
+    def get_cover_urls(self, obj):
+        from django.core.files.storage import default_storage
+        request = self.context.get('request')
+        urls = []
+        for path in obj.cover_options or []:
+            url = default_storage.url(path)
+            urls.append(request.build_absolute_uri(url) if request else url)
+        return urls
 
     def get_step_label(self, obj):
         return svc.STEP_LABELS.get(obj.step, '')
@@ -120,11 +130,35 @@ def blog_ai_job(request, pk):
     return ApiResponse(message='AI job retrieved', data=_ser(job, request))
 
 
+@api_view(['POST'])
+@permission_classes([IsAuthenticated, has_permission('blog', 'edit')])
+def blog_ai_job_choose_cover(request, pk):
+    """Switch the post to another of the covers this run drew."""
+    job = BlogAiJob.objects.select_related('post', 'product').filter(pk=pk).first()
+    if not job or not job.post:
+        return ApiResponse(message='Not found', errors='Not found', status_code=404)
+    try:
+        index = int(request.data.get('index'))
+    except (TypeError, ValueError):
+        return ApiResponse(message='Validation failed', errors={'index': 'required'}, status_code=422)
+    try:
+        svc.use_cover(job, index)
+    except svc.BlogAiError as e:
+        return ApiResponse(message=str(e), errors='not_found', status_code=422)
+    except OSError:
+        return ApiResponse(message='কভার ফাইলটি পাওয়া যায়নি', errors='missing', status_code=422)
+    job.refresh_from_db()
+    return ApiResponse(message='কভার বদলানো হয়েছে', data=_ser(job, request))
+
+
 @api_view(['DELETE'])
 @permission_classes([IsAuthenticated, has_permission('blog', 'create')])
 def blog_ai_job_delete(_request, pk):
-    """Removes the job row from the list (the post it made, if any, stays)."""
-    deleted, _ = BlogAiJob.objects.filter(pk=pk).exclude(status=BlogAiJob.STATUS_RUNNING).delete()
-    if not deleted:
+    """Removes the job row from the list (the post it made, if any, stays —
+    with whichever cover is on it; the other options go)."""
+    job = BlogAiJob.objects.filter(pk=pk).exclude(status=BlogAiJob.STATUS_RUNNING).first()
+    if not job:
         return ApiResponse(message='Not found or still running', errors='Not found', status_code=404)
+    svc.drop_cover_options(job)
+    job.delete()
     return ApiResponse(message='Removed')

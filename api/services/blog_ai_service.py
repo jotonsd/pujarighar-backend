@@ -24,6 +24,7 @@ from io import BytesIO
 from uuid import uuid4
 
 from django.core.files.base import ContentFile
+from django.core.files.storage import default_storage
 from django.db import close_old_connections, connection
 from django.db.models import Count
 from django.utils import timezone
@@ -798,13 +799,13 @@ def _draw_candidates(key: str, prompt: str, photo: str | None) -> list[bytes]:
     return images
 
 
-def _pick_best(images: list[bytes], topic: str) -> bytes:
-    """Gemini looks at the candidates and picks the best cover. Any trouble -> the first one."""
+def _pick_best(images: list[bytes], topic: str) -> int:
+    """Gemini looks at the candidates and picks the best cover (its index). Any trouble -> the first one."""
     if len(images) < 2:
-        return images[0]
+        return 0
     s = SiteSetting.get()
     if not s.gemini_api_key:
-        return images[0]
+        return 0
     try:
         from google import genai
         from google.genai import types
@@ -827,13 +828,14 @@ Answer ONLY with JSON {{"best": <image number>, "why": "short reason"}}.""")
         )
         best = int(_json(answer.text or '').get('best', 1))
         if 1 <= best <= len(images):
-            return images[best - 1]
+            return best - 1
     except Exception as e:  # noqa: BLE001 — judging is a bonus, never a failure
         logger.warning(f'Blog cover judging failed: {e}')
-    return images[0]
+    return 0
 
 
-def _make_cover(prompt: str, title: str, product=None) -> bytes:
+def _make_cover(prompt: str, title: str, product=None) -> list[bytes]:
+    """Every candidate as a finished cover, the one Gemini liked best first."""
     from api.services import social_image_service as sis
 
     key = SiteSetting.get().agnes_api_key
@@ -856,14 +858,15 @@ def _make_cover(prompt: str, title: str, product=None) -> bytes:
     _note(f'{_COVER_CANDIDATES}টি কভার আঁকা হচ্ছে...')
     images = _draw_candidates(key, full, cut)
     _note('সেরা কভারটি বেছে নেওয়া হচ্ছে...' if len(images) > 1 else '')
-    raw = _pick_best(images, title)
+    best = _pick_best(images, title)
+    images.insert(0, images.pop(best))
     _note('')
-    return _compress_cover(raw, title)
+    return [_compress_cover(raw, title) for raw in images]
 
 
 def _save_cover(job: BlogAiJob, post: BlogPost, prompt: str) -> None:
     try:
-        data = _make_cover(prompt, post.title_bn or post.title_en, job.product)
+        covers = _make_cover(prompt, post.title_bn or post.title_en, job.product)
     except BlogAiError as e:
         job.cover_error = str(e)[:300]
         return
@@ -871,11 +874,39 @@ def _save_cover(job: BlogAiJob, post: BlogPost, prompt: str) -> None:
         logger.warning(f'Blog cover for {post.pk} failed: {e}')
         job.cover_error = 'কভার ছবি তৈরি করা যায়নি — পরে "AI কভার" দিয়ে আবার চেষ্টা করুন'
         return
+    # Every version is kept so the admin can switch; the best goes on the post.
+    job.cover_options = [
+        default_storage.save(f'blog/ai-covers/{job.pk}-{n}.webp', ContentFile(data))
+        for n, data in enumerate(covers, 1)
+    ]
+    use_cover(job, 0)
+
+
+def use_cover(job: BlogAiJob, index: int) -> None:
+    """Puts cover option `index` of this run on the post (a copy, so the
+    options stay as they are)."""
+    post = job.post
+    if not post or not (0 <= index < len(job.cover_options)):
+        raise BlogAiError('এই কভারটি পাওয়া যায়নি')
+    with default_storage.open(job.cover_options[index], 'rb') as f:
+        data = f.read()
     if post.cover_image:
         post.cover_image.delete(save=False)
     post.cover_image.save(f'ai-{uuid4().hex[:12]}.webp', ContentFile(data), save=False)
     post.save(update_fields=['cover_image', 'updated_at'])
+    job.cover_choice = index
     job.cover_size_kb = round(len(data) / 1024)
+    BlogAiJob.objects.filter(pk=job.pk).update(
+        cover_options=job.cover_options, cover_choice=index, cover_size_kb=job.cover_size_kb,
+    )
+
+
+def drop_cover_options(job: BlogAiJob) -> None:
+    for path in job.cover_options or []:
+        try:
+            default_storage.delete(path)
+        except Exception:  # noqa: BLE001 — a missing file is fine
+            pass
 
 
 # ── Runner ────────────────────────────────────────────────────────────────────

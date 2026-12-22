@@ -2599,6 +2599,10 @@ class BlogAiJob(BaseModel):
     word_count_bn = models.PositiveIntegerField(default=0)
     word_count_en = models.PositiveIntegerField(default=0)
     cover_size_kb = models.PositiveIntegerField(null=True, blank=True)
+    # Every finished cover drawn in this run (storage paths, best first by
+    # Gemini's pick) — the admin can switch the post to another one.
+    cover_options = models.JSONField(default=list, blank=True)
+    cover_choice  = models.PositiveSmallIntegerField(default=0)
 
     post       = models.ForeignKey(BlogPost, null=True, blank=True, on_delete=models.SET_NULL, related_name='ai_jobs')
     # Optional: the post is about this product — the AI gets its full details

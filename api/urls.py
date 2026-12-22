@@ -430,6 +430,7 @@ urlpatterns = [
     path('blog/ai/jobs/',              views.blog_ai_jobs,       name='blog-ai-jobs'),
     path('blog/ai/jobs/<uuid:pk>/',    views.blog_ai_job,        name='blog-ai-job'),
     path('blog/ai/jobs/<uuid:pk>/delete/', views.blog_ai_job_delete, name='blog-ai-job-delete'),
+    path('blog/ai/jobs/<uuid:pk>/cover/',  views.blog_ai_job_choose_cover, name='blog-ai-job-cover'),
     path('blog/<uuid:pk>/ai-cover/',   views.blog_ai_cover,      name='blog-ai-cover'),
     path('blog/<uuid:pk>/facebook/',         views.blog_facebook_info,    name='blog-facebook-info'),
     path('blog/<uuid:pk>/facebook/caption/', views.blog_facebook_caption, name='blog-facebook-caption'),
