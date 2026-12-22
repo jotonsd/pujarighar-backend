@@ -535,6 +535,9 @@ def get_order_payment_info(_request, pk):
                 'variant_label_bn': item.variant_label_bn,
                 'variant_label_en': item.variant_label_en,
                 'quantity': str(item.quantity),
+                # Price before the product's own discount (null on old orders = no discount).
+                'original_unit_price': str(item.original_unit_price) if item.original_unit_price is not None else None,
+                'unit_price': str(item.unit_price),
                 'line_total': str(item.line_total),
             }
             for item in order.items.all()
