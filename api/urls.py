@@ -137,6 +137,7 @@ urlpatterns = [
     path('orders/<str:pk>/return/',             views.return_order,       name='order-return'),
     path('orders/<str:pk>/cancel/',             views.cancel_order,       name='order-cancel'),
     path('orders/<str:pk>/pay/',                views.pay_order,          name='order-pay'),
+    path('orders/<str:pk>/track/',              views.track_order,        name='order-track'),
     path('orders/<str:pk>/mark-cod-paid/',      views.mark_cod_paid,      name='order-mark-cod-paid'),
     path('orders/<str:pk>/payments/',           views.add_order_payment,  name='order-add-payment'),
     path('orders/<str:pk>/payments/<uuid:payment_id>/', views.delete_order_payment, name='order-delete-payment'),

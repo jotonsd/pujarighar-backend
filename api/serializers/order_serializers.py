@@ -181,6 +181,7 @@ class SalesOrderSerializer(serializers.ModelSerializer):
             'id', 'order_number', 'customer', 'customer_email', 'is_guest', 'status', 'status_label', 'status_label_en',
             'source',
             'payment_method', 'payment_status', 'manual_payment_proof', 'amount_paid', 'amount_due', 'transactions',
+            'ad_source', 'ad_campaign_id',
             'shipping_name_bn', 'shipping_name_en', 'shipping_phone',
             'shipping_address_bn', 'shipping_address_en',
             'shipping_district', 'shipping_thana', 'shipping_post_code',

@@ -69,6 +69,9 @@ _STATUS_FILTERS = {
     'archived': ['ARCHIVED'],
 }
 
+# Also the template to paste in Ads Manager → URL parameters for ads made there.
+AD_URL_TAGS = 'utm_source=facebook&utm_medium=paid&utm_campaign={{campaign.id}}&utm_content={{ad.id}}'
+
 _AD_FIELDS = ','.join([
     'id', 'name', 'effective_status', 'configured_status', 'created_time', 'ad_review_feedback',
     'campaign{id,name,objective,status,effective_status,daily_budget,lifetime_budget,start_time,stop_time}',
@@ -327,8 +330,20 @@ def list_ads(status: str = 'all', after: str = '', limit: int = 20) -> dict:
         params['after'] = after
     body = _get(f'{account}/ads', token, **params)
     paging = body.get('paging') or {}
+    ads = [_shape_ad(a, currency) for a in body.get('data', [])]
+    # Our own website orders from each ad (see meta_events_service).
+    from api.services.meta_events_service import orders_by_ad
+    sales = orders_by_ad([a['campaign']['id'] for a in ads])
+    for a in ads:
+        got = sales.get(a['campaign']['id']) or {'count': 0, 'revenue': Decimal('0')}
+        spend = Decimal(a['insights']['spend'])
+        a['orders'] = {
+            'count': got['count'],
+            'revenue': str(got['revenue'] or 0),
+            'cost_per_order': str((spend / got['count']).quantize(Decimal('0.01'))) if got['count'] else None,
+        }
     return {
-        'ads':  [_shape_ad(a, currency) for a in body.get('data', [])],
+        'ads':  ads,
         'next': (paging.get('cursors') or {}).get('after') if paging.get('next') else None,
     }
 
@@ -450,9 +465,12 @@ def create_boost(*, platform: str, media_id: str, label: str, goal: str, destina
             adset['promoted_object'] = {'page_id': page_id}
         adset_id = _post(f'{account}/adsets', token, adset)['id']
 
+        # Links clicked in the ad carry these, so a website order can be
+        # matched to its campaign (meta_events_service). Meta fills the {{…}}.
         creative: dict = {'name': name}
         if platform == 'facebook':
             creative['object_story_id'] = media_id
+            creative['url_tags'] = AD_URL_TAGS
         else:
             creative['object_id'] = page_id
             creative['source_instagram_media_id'] = media_id
@@ -461,7 +479,15 @@ def create_boost(*, platform: str, media_id: str, label: str, goal: str, destina
                 creative['instagram_user_id'] = _instagram_account_id(page_id, SiteSetting.get().facebook_page_access_token)
             except MetaError:
                 pass
-        creative_id = _post(f'{account}/adcreatives', token, creative)['id']
+        try:
+            creative_id = _post(f'{account}/adcreatives', token, creative)['id']
+        except MetaError:
+            if 'url_tags' not in creative:
+                raise
+            # Tags are only for counting orders — never let them stop a boost.
+            logger.warning('Boost creative refused url_tags; retrying without them')
+            creative.pop('url_tags')
+            creative_id = _post(f'{account}/adcreatives', token, creative)['id']
 
         _post(f'{account}/ads', token, {
             'name': name,

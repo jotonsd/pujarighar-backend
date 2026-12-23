@@ -1023,6 +1023,13 @@ class SalesOrder(BaseModel):
     # glance. WEBSITE covers both a real anonymous guest and a logged-in
     # customer's own self-checkout.
     source              = models.CharField(max_length=20, choices=ORDER_SOURCE_CHOICES, default='WEBSITE')
+    # Which ad (if any) brought this website order — read from the link the
+    # customer arrived on (utm_* / fbclid, see meta_events_service). Only our
+    # own record: nothing here is sent to Meta.
+    ad_source           = models.CharField(max_length=30, blank=True, default='')
+    ad_campaign_id      = models.CharField(max_length=40, blank=True, default='', db_index=True)
+    ad_id               = models.CharField(max_length=40, blank=True, default='')
+    attribution         = models.JSONField(default=dict, blank=True)
     # Set only on a replacement order created by OrderService.create_exchange()
     # — lets both order detail pages render an "Exchanged ↔" cross-link
     # without a join through Exchange.
@@ -2070,6 +2077,13 @@ class SiteSetting(models.Model):
     # can't create ads.
     meta_ad_account_id = models.CharField(max_length=64, blank=True, default='')
     meta_ads_access_token = models.CharField(max_length=1024, blank=True, default='')
+    # Website Meta Pixel / dataset (public — the browser loads it) and the
+    # Conversions API token our server uses to send Purchase events for it.
+    # test_event_code: while set, server events show under Events Manager →
+    # Test events instead of counting as real ones.
+    meta_pixel_id         = models.CharField(max_length=32, blank=True, default='')
+    meta_capi_token       = models.CharField(max_length=1024, blank=True, default='')
+    meta_test_event_code  = models.CharField(max_length=32, blank=True, default='')
     # AI picture generation for Social Post → AI Media (see social_image_service).
     agnes_api_key = models.CharField(max_length=255, blank=True, default='')
 

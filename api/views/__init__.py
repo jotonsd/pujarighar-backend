@@ -44,7 +44,7 @@ from .order_views import (
     track_by_order_number,
     confirm_order, pack_order, assign_delivery, pick_up_order, dispatch_order,
     deliver_order, partial_deliver_order, return_order, cancel_order, pay_order, pos_create_order,
-    mark_cod_paid, add_order_payment, delete_order_payment, update_shipping, detect_shipping_location, apply_discount, add_order_item, update_order_item, delete_order_item,
+    mark_cod_paid, track_order, add_order_payment, delete_order_payment, update_shipping, detect_shipping_location, apply_discount, add_order_item, update_order_item, delete_order_item,
     waive_delivery_charge, restore_delivery_charge, change_delivery_zone, lookup_recent_order_by_phone, get_sales_report, create_exchange,
     verify_manual_payment, reject_manual_payment, send_payment_link,
     get_order_payment_info, resubmit_manual_payment,

@@ -940,3 +940,29 @@ def get_sales_report(request):
         'include_profit':  request.user.role.code == 'ADMIN',
     })
     return ApiResponse(message='Sales report retrieved', data=data)
+
+
+@api_view(['POST'])
+@permission_classes([AllowAny])
+def track_order(request, pk):
+    """The order-confirmation page reports a new website order once: which ad
+    (if any) the customer came from, plus the Meta Purchase event. Needs the
+    order number too, so a bare id isn't enough. See meta_events_service."""
+    from api.services import meta_events_service as mes
+    try:
+        order = SalesOrder.objects.prefetch_related('items').get(**order_pk_filter(pk))
+    except (SalesOrder.DoesNotExist, ValueError, ValidationError):
+        return ApiResponse(message='Order not found', errors='Not found', status_code=404)
+    d = request.data
+    if str(d.get('order_number') or '') != order.order_number or order.source != 'WEBSITE':
+        return ApiResponse(message='Order not found', errors='Not found', status_code=404)
+    if timezone.now() - order.created_at > mes.REPORT_WINDOW:
+        return ApiResponse(message='Too late', errors='expired', status_code=410)
+    fwd = request.META.get('HTTP_X_FORWARDED_FOR', '')
+    ip = fwd.split(',')[0].strip() if fwd else request.META.get('REMOTE_ADDR', '')
+    data = mes.record(
+        order, attribution=d.get('attribution'), fbp=str(d.get('fbp') or ''), fbc=str(d.get('fbc') or ''),
+        url=str(d.get('url') or ''), ip=ip, user_agent=request.META.get('HTTP_USER_AGENT', ''),
+    )
+    return ApiResponse(message='OK', data=data)
+
