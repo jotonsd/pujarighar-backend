@@ -154,8 +154,8 @@ def orders_by_ad(campaign_ids: list[str]) -> dict[str, dict]:
 
 # ── Admin "Meta Pixel" page ─────────────────────────────────────────────────────
 # Read-only: event counts come from Meta's own Pixel stats (asked with the
-# Conversions API token, whose system user can view the dataset; the ads token
-# as a fallback); sales from ads come from our own orders. Meta's counts are
+# ads token — its system user needs the dataset assigned — then the
+# Conversions API token as a fallback); sales from ads come from our own orders. Meta's counts are
 # cached a few minutes so reopening the page doesn't hit Meta every time.
 
 FUNNEL = ('ViewContent', 'AddToCart', 'InitiateCheckout', 'Purchase')
@@ -243,10 +243,15 @@ def overview(days: int) -> dict:
         'meta_error': '',
         'sales': _sales_side(days),
     }
-    token = s.meta_capi_token or s.meta_ads_access_token
-    if s.meta_pixel_id and token:
-        try:
-            out['meta'] = _meta_side(s.meta_pixel_id, token, days)
-        except Exception as e:  # noqa: BLE001 — show Meta's reason on the page
-            out['meta_error'] = str(e)[:300]
+    # Reading stats needs ads_read, which the ads (PJG Integration) token has;
+    # the Conversions API token is often send-only ("(#100) Missing Permission").
+    tokens = [t for t in (s.meta_ads_access_token, s.meta_capi_token) if t]
+    if s.meta_pixel_id and tokens:
+        for token in dict.fromkeys(tokens):
+            try:
+                out['meta'] = _meta_side(s.meta_pixel_id, token, days)
+                out['meta_error'] = ''
+                break
+            except Exception as e:  # noqa: BLE001 — show Meta's reason on the page
+                out['meta_error'] = out['meta_error'] or str(e)[:300]
     return out
