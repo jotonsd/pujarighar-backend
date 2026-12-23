@@ -2833,3 +2833,17 @@ class AdAudiencePreset(BaseModel):
     class Meta:
         ordering = ['name']
 
+
+class AdAdvice(BaseModel):
+    """One run of the ad advisor (Ads Center → AI পরামর্শ): the numbers it
+    looked at, the ready-to-start suggestions (each with the exact payload
+    the one-click button runs) and the AI's written analysis."""
+    data        = models.JSONField(default=dict)
+    suggestions = models.JSONField(default=list)
+    analysis    = models.JSONField(default=list)   # AI bullet points
+    ai_error    = models.CharField(max_length=500, blank=True, default='')
+    created_by  = models.ForeignKey('User', null=True, blank=True, on_delete=models.SET_NULL, related_name='+')
+
+    class Meta:
+        ordering = ['-created_at']
+

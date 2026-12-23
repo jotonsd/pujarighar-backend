@@ -150,5 +150,6 @@ from .ad_tools_views import (
     duplicate_ad, festivals, festival_detail, plan_boost, cancel_planned_boost,
     ab_tests, stop_ab_test, ad_watch_events,
     custom_audiences, custom_audience_delete, audience_presets, audience_preset_delete,
-    product_ad_text, product_ad_create,
+    product_ad_text, product_ad_create, ad_preview, ad_advice, ad_advice_apply,
+    custom_ad_media, custom_ad_video, custom_ad_text, custom_ad_create,
 )

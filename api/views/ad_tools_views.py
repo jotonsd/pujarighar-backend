@@ -329,39 +329,284 @@ def product_ad_text(request):
         return _error('AI could not write the text', str(e), 502)
 
 
+def launch_product_ad(d: dict) -> tuple[str, list[str], list]:
+    """Checks a product-ad payload and starts it → (campaign_id, placements, products).
+    Raises runner.BoostError."""
+    from api.services import product_ad_service as pas
+    from api.services.social_post_service import MetaError
+    if d.get('goal') not in ('TRAFFIC', 'MESSAGES'):
+        raise runner.BoostError('Invalid goal', 'Product ads can bring website visits or messages')
+    message = (d.get('message') or '').strip()
+    if not message:
+        raise runner.BoostError('Missing text', 'Write the ad text (or let AI draft it)')
+    if len(message) > 2000:
+        raise runner.BoostError('Text too long', 'Keep the ad text under 2000 characters')
+    if d.get('goal') == 'MESSAGES' and d.get('destination') not in ('MESSENGER', 'WHATSAPP'):
+        raise runner.BoostError('Invalid destination', 'Product ads open one chat app: pick Messenger or WhatsApp')
+    products = _picked_products(d)
+    c = runner.clean(d)
+    try:
+        creative, placements = pas.build_creative(
+            products, goal=c['goal'], destination=c['destination'], message=message,
+            headline=(d.get('headline') or '').strip()[:100], placements=c['placements'])
+    except MetaError as e:
+        raise runner.BoostError('Meta refused the photo', str(e), 502)
+    c['placements'] = placements
+    label = products[0].name_en or products[0].name_bn
+    if len(products) > 1:
+        label = f'{len(products)} products · {label}'
+    return runner.run(platform='facebook', media_id='', label=label, c=c, creative_spec=creative), placements, products
+
+
 @api_view(['POST'])
 @permission_classes(_PERMS)
 def product_ad_create(request):
     """{product_ids, message, headline?, goal TRAFFIC|MESSAGES, destination?, budget_type, budget,
     days, targeting, placements, hours?} → a new single-image or carousel ad."""
-    from api.services import product_ad_service as pas
-    from api.services.social_post_service import MetaError
-    d = request.data
     try:
-        if d.get('goal') not in ('TRAFFIC', 'MESSAGES'):
-            raise runner.BoostError('Invalid goal', 'Product ads can bring website visits or messages')
-        message = (d.get('message') or '').strip()
-        if not message:
-            raise runner.BoostError('Missing text', 'Write the ad text (or let AI draft it)')
-        if len(message) > 2000:
-            raise runner.BoostError('Text too long', 'Keep the ad text under 2000 characters')
-        if d.get('goal') == 'MESSAGES' and d.get('destination') not in ('MESSENGER', 'WHATSAPP'):
-            raise runner.BoostError('Invalid destination', 'Product ads open one chat app: pick Messenger or WhatsApp')
-        products = _picked_products(d)
-        c = runner.clean(d)
-        try:
-            creative, placements = pas.build_creative(
-                products, goal=c['goal'], destination=c['destination'], message=message,
-                headline=(d.get('headline') or '').strip()[:100], placements=c['placements'])
-        except MetaError as e:
-            raise runner.BoostError('Meta refused the photo', str(e), 502)
-        c['placements'] = placements
-        label = products[0].name_en or products[0].name_bn
-        if len(products) > 1:
-            label = f'{len(products)} products · {label}'
-        campaign_id = runner.run(platform='facebook', media_id='', label=label, c=c, creative_spec=creative)
+        campaign_id, placements, products = launch_product_ad(request.data)
     except runner.BoostError as e:
         return _error(e.title, e.detail, e.code)
     logger.info(f'Product ad {campaign_id} ({len(products)} products) by {request.user.email}')
+    return ApiResponse(message='Ad created', data={'campaign_id': campaign_id, 'placements': placements}, status_code=201)
+
+
+# ── Previews (free: nothing is created) ─────────────────────────────────────────
+
+@api_view(['POST'])
+@permission_classes(_PERMS)
+def ad_preview(request):
+    """{view, source: 'post', post_id, platform} or {view, source: 'products',
+    product_ids, message, headline, goal, destination} → {src} of Meta's preview."""
+    from api.services import ad_preview_service as prev
+    from api.services import product_ad_service as pas
+    from api.services.social_post_service import MetaError
+    d = request.data
+    fmt = d.get('view') or 'FB_MOBILE'  # 'format' is the custom ad's own type
+    if fmt not in prev.FORMATS:
+        return _error('Invalid preview', 'Unknown format')
+    try:
+        if d.get('source') == 'post':
+            post = SocialPost.objects.filter(pk=d.get('post_id')).first() if _uuid_ok(d.get('post_id')) else None
+            if not post:
+                return _error('Invalid preview', 'Post not found', 404)
+            platform = d.get('platform') if d.get('platform') in ('facebook', 'instagram') else 'facebook'
+            creative = prev.post_creative(platform, runner.media_of(post, platform), fmt)
+        elif d.get('source') == 'products':
+            products = _picked_products(d)
+            goal = d.get('goal') if d.get('goal') in ('TRAFFIC', 'MESSAGES') else 'TRAFFIC'
+            destination = d.get('destination') if d.get('destination') in ('MESSENGER', 'WHATSAPP') else 'MESSENGER'
+            creative, _ = pas.build_creative(
+                products, goal=goal, destination=destination,
+                message=(d.get('message') or '').strip()[:2000] or ' ',
+                headline=(d.get('headline') or '').strip()[:100],
+                placements=['facebook', 'instagram'] if fmt.startswith('IG') else ['facebook'])
+            if fmt.startswith('IG') and 'instagram_user_id' not in creative:
+                return _error('No Instagram', 'No Instagram account is linked to the Page', 422)
+        elif d.get('source') == 'custom':
+            from api.services import custom_ad_service as cas
+            creative, _ = cas.build_creative(cas.check(d), ['facebook', 'instagram'] if fmt.startswith('IG') else ['facebook'])
+            if fmt.startswith('IG') and 'instagram_user_id' not in creative:
+                return _error('No Instagram', 'No Instagram account is linked to the Page', 422)
+        else:
+            return _error('Invalid preview', 'Unknown source')
+        return ApiResponse(message='OK', data={'src': prev.render(creative, fmt)})
+    except runner.BoostError as e:
+        return _error(e.title, e.detail, e.code)
+    except MetaError as e:
+        return _error('Meta could not draw the preview', str(e), 502)
+
+
+def _uuid_ok(v) -> bool:
+    import uuid
+    try:
+        uuid.UUID(str(v))
+        return True
+    except (TypeError, ValueError):
+        return False
+
+
+# ── Ad advisor ──────────────────────────────────────────────────────────────────
+
+def _advice(a) -> dict:
+    return {'id': str(a.id), 'created_at': a.created_at.isoformat(), 'data': a.data, 'suggestions': a.suggestions,
+            'analysis': a.analysis, 'ai_error': a.ai_error}
+
+
+@api_view(['GET', 'POST'])
+@permission_classes(_PERMS)
+def ad_advice(request):
+    """GET: the latest analysis. POST {ai?: bool}: run a new one (reads Meta and
+    our data; with ai, Gemini writes the analysis and the ad text). Nothing is started."""
+    from api.models import AdAdvice
+    from api.services import ad_advisor_service as advisor
+    if request.method == 'GET':
+        a = AdAdvice.objects.first()
+        return ApiResponse(message='OK', data=_advice(a) if a else None)
+    from django.core.cache import cache
+    if not cache.add('ad_advice:running', 1, 300):
+        return _error('Already running', 'An analysis is already running — wait a moment', 409)
+    try:
+        a = advisor.build(request.user, with_ai=request.data.get('ai', True) is not False)
+    except RuntimeError as e:
+        return _error('Could not analyse', str(e), 502)
+    finally:
+        cache.delete('ad_advice:running')
+    return ApiResponse(message='OK', data=_advice(a), status_code=201)
+
+
+@api_view(['POST'])
+@permission_classes(_PERMS)
+def ad_advice_apply(request, pk):
+    """{suggestion_id} → runs exactly the stored suggestion (once)."""
+    from django.db import transaction
+    from api.models import AdAdvice
+    from api.services import ad_audience_service as aud
+    from api.services.social_post_service import MetaError
+    from decimal import Decimal
+    sid = str(request.data.get('suggestion_id') or '')
+    with transaction.atomic():
+        a = AdAdvice.objects.select_for_update().filter(pk=pk).first()
+        if not a:
+            return _error('Not found', 'This analysis no longer exists', 404)
+        if a != AdAdvice.objects.first():
+            return _error('Old analysis', 'Run a new analysis first — the numbers have changed', 409)
+        sug = next((x for x in a.suggestions if x['id'] == sid), None)
+        if not sug:
+            return _error('Not found', 'Suggestion not found', 404)
+        if sug.get('applied'):
+            return _error('Already done', 'This suggestion was already started', 409)
+        if (sug['action'].get('type')) in (None, 'festival'):
+            return _error('Not one-click', 'Open the festival plan to choose the post', 422)
+        sug['applied'] = {'at': timezone.now().isoformat(), 'by': request.user.email, 'pending': True}
+        a.save(update_fields=['suggestions', 'updated_at'])
+
+    act, result = sug['action'], {}
+    try:
+        t = act['type']
+        if t == 'pause':
+            ads.set_campaign_status(act['campaign_id'], 'pause')
+            result['campaign_id'] = act['campaign_id']
+        elif t == 'budget':
+            ads.update_adset(act['adset_id'], budget=Decimal(act['budget']))
+            result['campaign_id'] = act['ad']['campaign']['id']
+        elif t == 'boost_post':
+            p = act['payload']
+            post = SocialPost.objects.filter(pk=p['post_id']).first()
+            if not post:
+                raise runner.BoostError('Post gone', 'The post was deleted')
+            c = runner.clean(p)
+            result['campaign_id'] = runner.run(platform=p['platform'], media_id=runner.media_of(post, p['platform']),
+                                               label=runner.label_of(post, 'Advisor boost'), c=c)
+        elif t == 'product_ad':
+            result['campaign_id'], _, _ = launch_product_ad(act['payload'])
+        elif t == 'audience':
+            result['audience_id'] = aud.create(act['kind'], act['days'], act['name']).get('id')
+        elif t == 'lookalike':
+            result['audience_id'] = aud.create_lookalike(act['origin_id'], act['percent'], act['name']).get('id')
+        else:
+            raise runner.BoostError('Unknown action', t)
+    except (runner.BoostError, MetaError, Exception) as e:  # noqa: BLE001
+        with transaction.atomic():
+            a = AdAdvice.objects.select_for_update().get(pk=pk)
+            for x in a.suggestions:
+                if x['id'] == sid:
+                    x['applied'] = None
+            a.save(update_fields=['suggestions', 'updated_at'])
+        if isinstance(e, runner.BoostError):
+            return _error(e.title, e.detail, e.code)
+        logger.warning(f'Advisor apply {sid} failed: {e}')
+        return _error('Meta refused the request', str(e), 502)
+
+    with transaction.atomic():
+        a = AdAdvice.objects.select_for_update().get(pk=pk)
+        for x in a.suggestions:
+            if x['id'] == sid:
+                x['applied'] = {'at': timezone.now().isoformat(), 'by': request.user.email, **result}
+                sug = x
+        a.save(update_fields=['suggestions', 'updated_at'])
+    logger.info(f'Advisor suggestion {sid} started by {request.user.email}: {result}')
+    return ApiResponse(message='Started', data=sug)
+
+
+# ── Ads from own photos / video ─────────────────────────────────────────────────
+
+@api_view(['POST'])
+@permission_classes(_PERMS)
+def custom_ad_media(request):
+    """multipart file → {kind: 'image', hash} or {kind: 'video', video_id}.
+    Goes into the ad account's library (free; nothing is published)."""
+    from api.services import custom_ad_service as cas
+    from api.services.social_post_service import MetaError
+    f = request.FILES.get('file')
+    if not f:
+        return _error('No file', 'Choose a photo or an MP4 video')
+    try:
+        if (f.content_type or '').startswith('video/') or (f.name or '').lower().endswith('.mp4'):
+            return ApiResponse(message='Uploaded', data={'kind': 'video', 'video_id': cas.upload_video(f)}, status_code=201)
+        return ApiResponse(message='Uploaded', data={'kind': 'image', 'hash': cas.upload_image(f)}, status_code=201)
+    except MetaError as e:
+        return _error('Upload failed', str(e), 422 if 'larger' in str(e) or 'not a' in str(e) else 502)
+    except Exception as e:  # noqa: BLE001 — network / timeout
+        logger.warning(f'Ad media upload failed: {e}')
+        return _error('Upload failed', str(e), 502)
+
+
+@api_view(['GET'])
+@permission_classes(_PERMS)
+def custom_ad_video(request, video_id):
+    from api.services import custom_ad_service as cas
+    from api.services.social_post_service import MetaError
+    if not cas.valid_video(video_id):
+        return _error('Invalid video', 'Invalid video id')
+    try:
+        return ApiResponse(message='OK', data=cas.video_status(video_id))
+    except MetaError as e:
+        return _error('Meta refused the request', str(e), 502)
+
+
+@api_view(['POST'])
+@permission_classes(_PERMS)
+def custom_ad_text(request):
+    """{topic, button, lang} → AI-drafted {message, headline}."""
+    from api.services import custom_ad_service as cas
+    topic = (request.data.get('topic') or '').strip()
+    button = request.data.get('button') if request.data.get('button') in cas.BUTTONS else 'SHOP_NOW'
+    if not topic:
+        return _error('Missing topic', 'Write in a few words what the ad is about')
+    try:
+        return ApiResponse(message='OK', data=cas.ai_text(topic, button, 'en' if request.data.get('lang') == 'en' else 'bn'))
+    except Exception as e:  # noqa: BLE001 — AI outage / bad key
+        logger.warning(f'Custom ad AI text failed: {e}')
+        return _error('AI could not write the text', str(e), 502)
+
+
+@api_view(['POST'])
+@permission_classes(_PERMS)
+def custom_ad_create(request):
+    """{format, button, message, headline?, description?, link?, image_hash | cards | video_id,
+    budget_type, budget, days, targeting, placements, hours?} → a new ad."""
+    from api.services import custom_ad_service as cas
+    from api.services.social_post_service import MetaError
+    d = request.data
+    try:
+        try:
+            c = cas.check(d)
+        except MetaError as e:
+            raise runner.BoostError('Invalid ad', str(e))
+        goal, destination, _ = cas.BUTTONS[c['button']]
+        run = runner.clean({**d, 'goal': goal, 'destination': destination or d.get('destination')})
+        if goal == 'MESSAGES':
+            run['destination'] = destination
+        try:
+            creative, placements = cas.build_creative(c, run['placements'])
+        except MetaError as e:
+            raise runner.BoostError('Meta refused the ad', str(e), 502)
+        run['placements'] = placements
+        label = (c['headline'] or c['message'])[:40]
+        campaign_id = runner.run(platform='facebook', media_id='', label=label, c=run, creative_spec=creative)
+    except runner.BoostError as e:
+        return _error(e.title, e.detail, e.code)
+    logger.info(f'Custom {c["format"]} ad {campaign_id} by {request.user.email}')
     return ApiResponse(message='Ad created', data={'campaign_id': campaign_id, 'placements': placements}, status_code=201)
 
