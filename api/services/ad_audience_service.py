@@ -42,7 +42,7 @@ def _terms_hint(e: MetaError, account: str) -> MetaError:
     # happens to contain those letters (e.g. a rule error).
     if re.search(r'terms of service|\btos\b|terms not accepted|accept the .{0,40}terms', msg, re.I):
         return MetaError(f'{msg} — Accept Meta\'s Custom Audience terms once at '
-                         f'https://business.facebook.com/ads/manage/customaudiences/tos/?act={account.removeprefix("act_")} '
+                         f'https://www.facebook.com/customaudiences/app/tos/?act={account.removeprefix("act_")} '
                          f'then try again.')
     return e
 
