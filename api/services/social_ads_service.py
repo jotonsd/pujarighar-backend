@@ -45,6 +45,10 @@ DESTINATIONS = {
     'MESSENGER':        'MESSENGER',
     'WHATSAPP':         'WHATSAPP',
     'INSTAGRAM_DIRECT': 'INSTAGRAM_DIRECT',
+    # Any two apps (picking all three is the same as AUTO).
+    'MESSENGER_WHATSAPP':         'MESSAGING_MESSENGER_WHATSAPP',
+    'INSTAGRAM_DIRECT_MESSENGER': 'MESSAGING_INSTAGRAM_DIRECT_MESSENGER',
+    'INSTAGRAM_DIRECT_WHATSAPP':  'MESSAGING_INSTAGRAM_DIRECT_WHATSAPP',
 }
 
 # What counts as a "result" for an ad set's optimisation goal (as Ads Manager shows it).
