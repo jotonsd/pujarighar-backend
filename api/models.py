@@ -2823,3 +2823,13 @@ class AdAbTest(BaseModel):
     class Meta:
         ordering = ['-created_at']
 
+
+class AdAudiencePreset(BaseModel):
+    """A saved audience choice (locations, age, gender, interests, Meta
+    audiences) to reuse in any boost — ours only, nothing on Meta."""
+    name      = models.CharField(max_length=80, unique=True)
+    targeting = models.JSONField(default=dict)
+
+    class Meta:
+        ordering = ['name']
+

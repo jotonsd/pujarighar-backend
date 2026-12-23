@@ -92,7 +92,7 @@ def label_of(post: SocialPost | None, fallback: str = '') -> str:
     return text.splitlines()[0] if text else ''
 
 
-def run(*, platform: str, media_id: str, label: str, c: dict) -> str:
+def run(*, platform: str, media_id: str, label: str, c: dict, creative_spec: dict | None = None) -> str:
     """Creates the boost; returns the campaign id (raises BoostError)."""
     try:
         account = ads.get_account_info()
@@ -108,7 +108,7 @@ def run(*, platform: str, media_id: str, label: str, c: dict) -> str:
             platform=platform, media_id=media_id, label=label, goal=c['goal'],
             destination=c['destination'], budget_type=c['budget_type'], budget=c['budget'],
             currency=account['currency'], days=c['days'], targeting=c['targeting'],
-            placements=c['placements'], hours=c.get('hours'),
+            placements=c['placements'], hours=c.get('hours'), creative_spec=creative_spec,
         )
     except sps.MetaError as e:
         minimum = ads.learn_min_daily(c['goal'], str(e))

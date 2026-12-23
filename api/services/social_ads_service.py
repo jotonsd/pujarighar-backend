@@ -278,6 +278,10 @@ def _audience(t: dict | None) -> dict:
     interests = [{'id': str(i.get('id')), 'name': i.get('name') or ''}
                  for spec in t.get('flexible_spec') or [] for i in spec.get('interests') or []]
     return {
+        'custom_audiences': [{'id': str(a.get('id')), 'name': a.get('name') or str(a.get('id'))}
+                             for a in t.get('custom_audiences') or []],
+        'excluded_custom_audiences': [{'id': str(a.get('id')), 'name': a.get('name') or str(a.get('id'))}
+                                      for a in t.get('excluded_custom_audiences') or []],
         'locations': locations,
         'age_min': t.get('age_min') or 18,
         'age_max': t.get('age_max') or 65,
@@ -431,6 +435,11 @@ def _targeting_spec(t: dict, placements: list[str]) -> dict:
     interests = t.get('interests') or []
     if interests:
         spec['flexible_spec'] = [{'interests': [{'id': i['id'], 'name': i.get('name', '')} for i in interests]}]
+    # Saved Meta audiences (website visitors, Page engagers, lookalikes …).
+    for key in ('custom_audiences', 'excluded_custom_audiences'):
+        picked = [{'id': str(a['id'])} for a in t.get(key) or [] if str(a.get('id', '')).isdigit()]
+        if picked:
+            spec[key] = picked
     return spec
 
 
@@ -469,7 +478,8 @@ def estimate_delivery(*, goal: str, targeting: dict, placements: list[str]) -> d
 
 def create_boost(*, platform: str, media_id: str, label: str, goal: str, destination: str,
                  budget_type: str, budget: Decimal, currency: str, days: int,
-                 targeting: dict, placements: list[str], hours: tuple[int, int] | None = None) -> str:
+                 targeting: dict, placements: list[str], hours: tuple[int, int] | None = None,
+                 creative_spec: dict | None = None) -> str:
     """Creates campaign → ad set → creative → ad for a live post and returns
     the campaign id. days=0 (daily budget only) runs until it is paused or
     stopped: the ad set gets no end time. hours=(start, end) shows the ad only
@@ -522,13 +532,16 @@ def create_boost(*, platform: str, media_id: str, label: str, goal: str, destina
         # Links clicked in the ad carry these, so a website order can be
         # matched to its campaign (meta_events_service). Meta fills the {{…}}.
         creative: dict = {'name': name}
-        if platform == 'facebook':
+        if creative_spec:
+            # A new ad made here (product ads): its own story spec, not an existing post.
+            creative.update(creative_spec)
+        elif platform == 'facebook':
             creative['object_story_id'] = media_id
             creative['url_tags'] = AD_URL_TAGS
         else:
             creative['object_id'] = page_id
             creative['source_instagram_media_id'] = media_id
-        if 'instagram' in placements or platform == 'instagram':
+        if ('instagram' in placements or platform == 'instagram') and 'instagram_user_id' not in creative:
             try:
                 creative['instagram_user_id'] = _instagram_account_id(page_id, SiteSetting.get().facebook_page_access_token)
             except MetaError:
