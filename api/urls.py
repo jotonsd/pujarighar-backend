@@ -328,6 +328,7 @@ urlpatterns = [
     path('social-ads/',                               views.list_social_ads,             name='social-ads'),
     path('social-ads/estimate/',                       views.ads_estimate,                name='social-ads-estimate'),
     path('social-ads/search/',                        views.ads_search,                  name='social-ads-search'),
+    path('meta-pixel/overview/', views.meta_pixel_overview, name='meta-pixel-overview'),
     path('social-ads/campaigns/<str:campaign_id>/action/', views.social_ad_campaign_action, name='social-ad-campaign-action'),
 
     # ─── Marketing exports (admin panel) ────────────────────────────────────────

@@ -20,7 +20,7 @@ after checkout, online payment on /payment/success.
 import logging
 import re
 import threading
-from datetime import timedelta
+from datetime import datetime, timedelta
 
 import requests
 from django.db import transaction
@@ -150,3 +150,103 @@ def orders_by_ad(campaign_ids: list[str]) -> dict[str, dict]:
             .exclude(status__in=('CANCELLED', 'RETURNED'))
             .values('ad_campaign_id').annotate(n=Count('id'), revenue=Sum('grand_total')))
     return {r['ad_campaign_id']: {'count': r['n'], 'revenue': r['revenue']} for r in rows}
+
+
+# ── Admin "Meta Pixel" page ─────────────────────────────────────────────────────
+# Read-only: event counts come from Meta's own Pixel stats (asked with the
+# Conversions API token, whose system user can view the dataset; the ads token
+# as a fallback); sales from ads come from our own orders. Meta's counts are
+# cached a few minutes so reopening the page doesn't hit Meta every time.
+
+FUNNEL = ('ViewContent', 'AddToCart', 'InitiateCheckout', 'Purchase')
+EVENTS = ('PageView',) + FUNNEL
+_STATS_TTL = 5 * 60
+
+
+def _graph_get(path: str, token: str, **params) -> dict:
+    from api.services.social_post_service import _check
+    return _check(requests.get(f'{_BASE}/{path}', params={**params, 'access_token': token}, timeout=30))
+
+
+def _meta_side(pixel: str, token: str, days: int) -> dict:
+    from django.core.cache import cache
+
+    key = f'meta_pixel_stats:{pixel}:{days}'
+    if (hit := cache.get(key)) is not None:
+        return hit
+    info = _graph_get(pixel, token, fields='name,last_fired_time,is_unavailable')
+    now = timezone.now()
+    start = now - timedelta(days=days)
+    params = {'aggregation': 'event', 'start_time': int(start.timestamp()), 'end_time': int(now.timestamp())}
+    buckets, path = [], f'{pixel}/stats'
+    for _ in range(40):  # hourly buckets come in pages; 30 days fits well inside this
+        body = _graph_get(path, token, **params)
+        buckets += body.get('data') or []
+        nxt = (body.get('paging') or {}).get('next')
+        cursor = (body.get('paging') or {}).get('cursors', {}).get('after')
+        if not (nxt and cursor):
+            break
+        params['after'] = cursor
+
+    totals: dict[str, int] = {}
+    daily: dict[str, dict[str, int]] = {}
+    for b in buckets:
+        try:
+            t = datetime.fromisoformat(str(b.get('start_time')).replace('+0000', '+00:00'))
+        except ValueError:
+            continue
+        day = timezone.localtime(t).date().isoformat()
+        for row in b.get('data') or []:
+            name, n = row.get('value'), int(row.get('count') or 0)
+            if not name:
+                continue
+            totals[name] = totals.get(name, 0) + n
+            daily.setdefault(day, {})[name] = daily.setdefault(day, {}).get(name, 0) + n
+
+    result = {
+        'name': info.get('name') or '',
+        'last_fired_time': info.get('last_fired_time'),
+        'unavailable': bool(info.get('is_unavailable')),
+        'totals': totals,
+        'daily': [{'date': d, **daily[d]} for d in sorted(daily)],
+    }
+    cache.set(key, result, _STATS_TTL)
+    return result
+
+
+def _sales_side(days: int) -> dict:
+    from django.db.models import Count, Sum
+
+    since = timezone.now() - timedelta(days=days)
+    qs = (SalesOrder.objects.filter(source='WEBSITE', created_at__gte=since)
+          .exclude(status__in=('CANCELLED', 'RETURNED')))
+    by_source = {r['ad_source'] or 'direct': {'count': r['n'], 'revenue': str(r['rev'] or 0)}
+                 for r in qs.values('ad_source').annotate(n=Count('id'), rev=Sum('grand_total'))}
+    campaigns = [
+        {'campaign_id': r['ad_campaign_id'], 'count': r['n'], 'revenue': str(r['rev'] or 0)}
+        for r in (qs.exclude(ad_campaign_id='').values('ad_campaign_id')
+                  .annotate(n=Count('id'), rev=Sum('grand_total')).order_by('-n')[:20])
+    ]
+    tracked = qs.exclude(attribution={}).count()
+    return {'website_orders': qs.count(), 'tracked_orders': tracked, 'by_source': by_source, 'campaigns': campaigns}
+
+
+def overview(days: int) -> dict:
+    s = SiteSetting.get()
+    out = {
+        'configured': bool(s.meta_pixel_id),
+        'pixel_id': s.meta_pixel_id,
+        'has_token': bool(s.meta_capi_token),
+        'test_mode': bool(s.meta_test_event_code),
+        'days': days,
+        'meta': None,
+        'meta_error': '',
+        'sales': _sales_side(days),
+    }
+    token = s.meta_capi_token or s.meta_ads_access_token
+    if s.meta_pixel_id and token:
+        try:
+            out['meta'] = _meta_side(s.meta_pixel_id, token, days)
+        except Exception as e:  # noqa: BLE001 — show Meta's reason on the page
+            out['meta_error'] = str(e)[:300]
+    return out

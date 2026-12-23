@@ -495,3 +495,17 @@ def social_ad_campaign_action(request, campaign_id):
         return err
     logger.info(f'Ad campaign {campaign_id} {action} by {request.user.email}')
     return ApiResponse(message='Updated', data={'campaign_id': campaign_id, 'action': action})
+
+
+@api_view(['GET'])
+@permission_classes([IsAuthenticated, has_permission('social_posts', 'view')])
+def meta_pixel_overview(request):
+    """Admin → Meta Pixel page: Meta's event counts + our sales from ads."""
+    from api.services import meta_events_service as mes
+    try:
+        days = int(request.query_params.get('days') or 7)
+    except ValueError:
+        days = 7
+    days = days if days in (1, 7, 30) else 7
+    return ApiResponse(message='OK', data=mes.overview(days))
+

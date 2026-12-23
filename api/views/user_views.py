@@ -49,6 +49,7 @@ def _nav_registry() -> list:
             item('/admin/dashboard',  'bar-chart',   'ওভারভিউ',              'Overview', 'dashboard_overview'),
             item('/admin/analytics',  'trending-up', 'অ্যানালিটিক্স ও এসইও', 'Analytics & SEO', 'analytics'),
             item('/admin/marketing/social-posts', 'share-2', 'সোশ্যাল পোস্ট', 'Social Post', 'social_posts'),
+            item('/admin/marketing/meta-pixel', 'activity', 'মেটা পিক্সেল', 'Meta Pixel', 'social_posts'),
             item('/admin/courier',    'truck',       'কুরিয়ার',              'Courier', 'courier'),
             item('/admin/sms',        'message-square', 'এসএমএস',           'SMS', 'sms'),
             item('/admin/api-partners', 'plug',      'API পার্টনার',       'API Partners', 'api_partners'),
