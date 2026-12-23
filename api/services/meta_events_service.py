@@ -168,18 +168,16 @@ def _graph_get(path: str, token: str, **params) -> dict:
     return _check(requests.get(f'{_BASE}/{path}', params={**params, 'access_token': token}, timeout=30))
 
 
-def _meta_side(pixel: str, token: str, days: int) -> dict:
+def _meta_side(pixel: str, token: str, start: datetime, end: datetime) -> dict:
     from django.core.cache import cache
 
-    key = f'meta_pixel_stats:{pixel}:{days}'
+    key = f'meta_pixel_stats:{pixel}:{start:%Y%m%d}:{end:%Y%m%d%H%M}'[:200]
     if (hit := cache.get(key)) is not None:
         return hit
     info = _graph_get(pixel, token, fields='name,last_fired_time,is_unavailable')
-    now = timezone.now()
-    start = now - timedelta(days=days)
-    params = {'aggregation': 'event', 'start_time': int(start.timestamp()), 'end_time': int(now.timestamp())}
+    params = {'aggregation': 'event', 'start_time': int(start.timestamp()), 'end_time': int(end.timestamp())}
     buckets, path = [], f'{pixel}/stats'
-    for _ in range(40):  # hourly buckets come in pages; 30 days fits well inside this
+    for _ in range(80):  # hourly buckets come in pages; 90 days fits inside this
         body = _graph_get(path, token, **params)
         buckets += body.get('data') or []
         nxt = (body.get('paging') or {}).get('next')
@@ -214,11 +212,10 @@ def _meta_side(pixel: str, token: str, days: int) -> dict:
     return result
 
 
-def _sales_side(days: int) -> dict:
+def _sales_side(start: datetime, end: datetime) -> dict:
     from django.db.models import Count, Sum
 
-    since = timezone.now() - timedelta(days=days)
-    qs = (SalesOrder.objects.filter(source='WEBSITE', created_at__gte=since)
+    qs = (SalesOrder.objects.filter(source='WEBSITE', created_at__gte=start, created_at__lt=end)
           .exclude(status__in=('CANCELLED', 'RETURNED')))
     by_source = {r['ad_source'] or 'direct': {'count': r['n'], 'revenue': str(r['rev'] or 0)}
                  for r in qs.values('ad_source').annotate(n=Count('id'), rev=Sum('grand_total'))}
@@ -231,17 +228,20 @@ def _sales_side(days: int) -> dict:
     return {'website_orders': qs.count(), 'tracked_orders': tracked, 'by_source': by_source, 'campaigns': campaigns}
 
 
-def overview(days: int) -> dict:
+def overview(start: datetime, end: datetime) -> dict:
+    """start/end: the Analytics page's date range (whole days, shop time)."""
     s = SiteSetting.get()
+    end = min(end, timezone.now())
+    # Cache key uses the minute for "today", so a running day still refreshes.
+    end = end.replace(second=0, microsecond=0)
     out = {
         'configured': bool(s.meta_pixel_id),
         'pixel_id': s.meta_pixel_id,
         'has_token': bool(s.meta_capi_token),
         'test_mode': bool(s.meta_test_event_code),
-        'days': days,
         'meta': None,
         'meta_error': '',
-        'sales': _sales_side(days),
+        'sales': _sales_side(start, end),
     }
     # Reading stats needs ads_read, which the ads (PJG Integration) token has;
     # the Conversions API token is often send-only ("(#100) Missing Permission").
@@ -249,7 +249,7 @@ def overview(days: int) -> dict:
     if s.meta_pixel_id and tokens:
         for token in dict.fromkeys(tokens):
             try:
-                out['meta'] = _meta_side(s.meta_pixel_id, token, days)
+                out['meta'] = _meta_side(s.meta_pixel_id, token, start, end)
                 out['meta_error'] = ''
                 break
             except Exception as e:  # noqa: BLE001 — show Meta's reason on the page

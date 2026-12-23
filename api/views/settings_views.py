@@ -20,9 +20,12 @@ TEXT_FIELDS        = ['invoice_page_size', 'company_name_bn', 'company_name_en',
                       'agnes_api_key']
 INT_FIELDS         = ['email_port']
 BOOL_FIELDS        = ['email_use_tls', 'ai_ordering_enabled', 'whatsapp_enabled',
-                      'google_login_enabled', 'facebook_login_enabled']
+                      'google_login_enabled', 'facebook_login_enabled', 'ads_alerts_enabled']
 FILE_FIELDS        = ['logo', 'favicon']
-DECIMAL_FIELDS     = ['referral_bonus_amount', 'first_order_discount_percent', 'free_delivery_min_subtotal']
+DECIMAL_FIELDS     = ['referral_bonus_amount', 'first_order_discount_percent', 'free_delivery_min_subtotal',
+                      'ads_rule_max_cost_after']
+# Blank = rule off.
+NULLABLE_DECIMAL_FIELDS = ['ads_rule_max_cost', 'ads_rule_no_result_after']
 
 
 def _serialize(s: SiteSetting, request=None) -> dict:
@@ -86,6 +89,10 @@ def _serialize(s: SiteSetting, request=None) -> dict:
             'has_meta_ads_access_token':      bool(s.meta_ads_access_token),
             'has_meta_capi_token':            bool(s.meta_capi_token),
             'meta_test_event_code':           s.meta_test_event_code,
+            'ads_alerts_enabled':             s.ads_alerts_enabled,
+            'ads_rule_max_cost':              str(s.ads_rule_max_cost) if s.ads_rule_max_cost is not None else None,
+            'ads_rule_max_cost_after':        str(s.ads_rule_max_cost_after),
+            'ads_rule_no_result_after':       str(s.ads_rule_no_result_after) if s.ads_rule_no_result_after is not None else None,
             'has_agnes_api_key':              bool(s.agnes_api_key),
         })
 
@@ -139,6 +146,20 @@ def update_site_settings(request):
                     updated.append(field)
             except (InvalidOperation, TypeError, ValueError):
                 pass
+    for field in NULLABLE_DECIMAL_FIELDS:
+        if field in request.data:
+            raw = request.data[field]
+            if raw in (None, ''):
+                setattr(s, field, None)
+                updated.append(field)
+                continue
+            try:
+                value = Decimal(str(raw))
+            except (InvalidOperation, TypeError, ValueError):
+                continue
+            if value > 0:
+                setattr(s, field, value)
+                updated.append(field)
     if updated:
         s.save(update_fields=updated)
     return ApiResponse(message='Settings updated', data=_serialize(s, request))

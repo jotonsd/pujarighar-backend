@@ -2084,6 +2084,12 @@ class SiteSetting(models.Model):
     meta_pixel_id         = models.CharField(max_length=32, blank=True, default='')
     meta_capi_token       = models.CharField(max_length=1024, blank=True, default='')
     meta_test_event_code  = models.CharField(max_length=32, blank=True, default='')
+    # Ad watch (ad_watch_service): Telegram alerts for running ads, and two
+    # optional pause rules. Rules only ever pause — never spend more.
+    ads_alerts_enabled       = models.BooleanField(default=True)
+    ads_rule_max_cost        = models.DecimalField(max_digits=10, decimal_places=2, null=True, blank=True)
+    ads_rule_max_cost_after  = models.DecimalField(max_digits=10, decimal_places=2, default=300)
+    ads_rule_no_result_after = models.DecimalField(max_digits=10, decimal_places=2, null=True, blank=True)
     # AI picture generation for Social Post → AI Media (see social_image_service).
     agnes_api_key = models.CharField(max_length=255, blank=True, default='')
 
@@ -2747,3 +2753,73 @@ class ApiHealthMinute(models.Model):
 
     class Meta:
         ordering = ['-minute']
+
+
+# ─── Ad tools: watch log, festival planner, A/B tests ────────────────────────
+
+class AdWatchEvent(BaseModel):
+    """One alert or rule action by ad_watch_service. `key` makes each one
+    happen once (e.g. "<ad>:rejected", or "<ad>:spike:<date>" once a day)."""
+    key         = models.CharField(max_length=160, unique=True)
+    ad_id       = models.CharField(max_length=40, blank=True, default='', db_index=True)
+    campaign_id = models.CharField(max_length=40, blank=True, default='')
+    kind        = models.CharField(max_length=30)
+    message     = models.TextField(blank=True, default='')
+
+    class Meta:
+        ordering = ['-created_at']
+
+
+class AdFestival(BaseModel):
+    """A festival the admin plans boosts around. Dates are entered by hand —
+    lunar-calendar festivals move every year."""
+    name_bn = models.CharField(max_length=120)
+    name_en = models.CharField(max_length=120, blank=True, default='')
+    date    = models.DateField(db_index=True)
+    note    = models.CharField(max_length=300, blank=True, default='')
+
+    class Meta:
+        ordering = ['date']
+
+
+class ScheduledBoost(BaseModel):
+    """A boost the heartbeat starts by itself at start_at (festival planner).
+    The post may still be waiting to be published at planning time."""
+    STATUS_PENDING, STATUS_DONE, STATUS_FAILED, STATUS_CANCELLED = 'PENDING', 'DONE', 'FAILED', 'CANCELLED'
+    STATUS_CHOICES = [(x, x) for x in (STATUS_PENDING, STATUS_DONE, STATUS_FAILED, STATUS_CANCELLED)]
+
+    festival    = models.ForeignKey(AdFestival, on_delete=models.SET_NULL, null=True, blank=True, related_name='boosts')
+    post        = models.ForeignKey(SocialPost, on_delete=models.CASCADE, related_name='scheduled_boosts')
+    platform    = models.CharField(max_length=20)
+    payload     = models.JSONField(default=dict)   # the boost screen's choices (ad_boost_runner.clean)
+    start_at    = models.DateTimeField(db_index=True)
+    status      = models.CharField(max_length=12, choices=STATUS_CHOICES, default=STATUS_PENDING, db_index=True)
+    campaign_id = models.CharField(max_length=40, blank=True, default='')
+    error       = models.TextField(blank=True, default='')
+    created_by  = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, blank=True, related_name='+')
+
+    class Meta:
+        ordering = ['start_at']
+
+
+class AdAbTest(BaseModel):
+    """Two boosts started together with the budget split, differing only in
+    audience or in post; the comparison is read live from Meta."""
+    KIND_AUDIENCE, KIND_POST = 'AUDIENCE', 'POST'
+    STATUS_RUNNING, STATUS_STOPPED = 'RUNNING', 'STOPPED'
+
+    name       = models.CharField(max_length=120)
+    kind       = models.CharField(max_length=10, choices=[(KIND_AUDIENCE, 'Audience'), (KIND_POST, 'Post')])
+    goal       = models.CharField(max_length=20)
+    # [{"label": "A", "post_id": "...", "platform": "facebook", "targeting": {...}, "campaign_id": "..."}, …]
+    variants   = models.JSONField(default=list)
+    budget     = models.DecimalField(max_digits=10, decimal_places=2)   # per variant, as chosen (daily or total)
+    budget_type = models.CharField(max_length=10)
+    days       = models.PositiveSmallIntegerField()
+    ends_at    = models.DateTimeField()
+    status     = models.CharField(max_length=10, default=STATUS_RUNNING)
+    created_by = models.ForeignKey(User, on_delete=models.SET_NULL, null=True, blank=True, related_name='+')
+
+    class Meta:
+        ordering = ['-created_at']
+

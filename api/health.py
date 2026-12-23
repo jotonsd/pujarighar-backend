@@ -87,6 +87,12 @@ def _loop() -> None:
             run_soon()
         except Exception as e:
             logger.warning(f'Social auto-reply dispatch failed: {e}')
+        try:
+            # Planned (festival) boosts + ad alerts/rules — see ad_watch_service.
+            from api.services.ad_watch_service import run_soon as ads_run_soon
+            ads_run_soon()
+        except Exception as e:
+            logger.warning(f'Ad watch dispatch failed: {e}')
         finally:
             connection.close()
         time.sleep(60 - (time.time() % 60) + 1)  # just after each minute boundary

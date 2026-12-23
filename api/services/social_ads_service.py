@@ -81,7 +81,7 @@ AD_URL_TAGS = 'utm_source=facebook&utm_medium=paid&utm_campaign={{campaign.id}}&
 _AD_FIELDS = ','.join([
     'id', 'name', 'effective_status', 'configured_status', 'created_time', 'ad_review_feedback',
     'campaign{id,name,objective,status,effective_status,daily_budget,lifetime_budget,start_time,stop_time}',
-    'adset{id,daily_budget,lifetime_budget,budget_remaining,start_time,end_time,optimization_goal,destination_type,targeting}',
+    'adset{id,daily_budget,lifetime_budget,budget_remaining,start_time,end_time,optimization_goal,destination_type,targeting,adset_schedule}',
     'creative{id,effective_object_story_id,effective_instagram_media_id,thumbnail_url,image_url,body,title,instagram_permalink_url}',
     'insights.date_preset(maximum){spend,reach,impressions,frequency,clicks,inline_link_clicks,ctr,cpm,actions}',
 ])
@@ -266,6 +266,27 @@ def _targeting_summary(t: dict | None) -> dict:
     }
 
 
+def _audience(t: dict | None) -> dict:
+    """An ad set's targeting in the boost screen's own shape, to edit it."""
+    t = t or {}
+    geo = t.get('geo_locations') or {}
+    locations = [{'key': c, 'name': c, 'type': 'country'} for c in geo.get('countries') or []]
+    locations += [{'key': str(r.get('key')), 'name': r.get('name') or str(r.get('key')), 'type': 'region'}
+                  for r in geo.get('regions') or []]
+    locations += [{'key': str(c.get('key')), 'name': c.get('name') or str(c.get('key')), 'type': 'city',
+                   'region': c.get('region')} for c in geo.get('cities') or []]
+    interests = [{'id': str(i.get('id')), 'name': i.get('name') or ''}
+                 for spec in t.get('flexible_spec') or [] for i in spec.get('interests') or []]
+    return {
+        'locations': locations,
+        'age_min': t.get('age_min') or 18,
+        'age_max': t.get('age_max') or 65,
+        'genders': t.get('genders') or [],
+        'interests': interests,
+        'platforms': t.get('publisher_platforms') or [],
+    }
+
+
 def _shape_ad(ad: dict, currency: str) -> dict:
     campaign = ad.get('campaign') or {}
     adset = ad.get('adset') or {}
@@ -318,6 +339,9 @@ def _shape_ad(ad: dict, currency: str) -> dict:
         'start_time':       adset.get('start_time') or campaign.get('start_time'),
         'end_time':         adset.get('end_time') or campaign.get('stop_time'),
         'targeting':        _targeting_summary(adset.get('targeting')),
+        'adset_id':         adset.get('id'),
+        'audience':         _audience(adset.get('targeting')),
+        'has_hours':        bool(adset.get('adset_schedule')),
         'creative': {
             'story_id':           story_id,
             'instagram_media_id': creative.get('effective_instagram_media_id') or '',
@@ -543,3 +567,58 @@ def set_campaign_status(campaign_id: str, action: str) -> None:
     afterwards, but it and its numbers stay visible (under "archived")."""
     _, token, _ = _ads_credentials()
     _post(campaign_id, token, {'status': {'pause': 'PAUSED', 'resume': 'ACTIVE', 'stop': 'ARCHIVED'}[action]})
+
+
+# ── Editing a running ad ────────────────────────────────────────────────────────
+
+_GOAL_OF = {opt: goal for goal, (_, opt) in GOALS.items()}
+_KEEP = object()
+
+
+def update_adset(adset_id: str, *, budget: Decimal | None = None, end=_KEEP,
+                 targeting: dict | None = None) -> dict:
+    """Changes a boost's budget (same type: daily stays daily), end date and/or
+    audience. end: a datetime, None = run until stopped (daily budget only),
+    or left out. Budget and audience changes can put the ad back into Meta's
+    learning phase for a few days; Meta decides that, not us.
+    Returns what changed, for the log."""
+    account, token, _ = _ads_credentials()
+    currency = _get(account, token, fields='currency').get('currency', '')
+    adset = _get(adset_id, token, fields='daily_budget,lifetime_budget,end_time,optimization_goal,'
+                                         'targeting,adset_schedule,account_id')
+    if str(adset.get('account_id') or '') != account.removeprefix('act_'):
+        raise MetaError('This ad belongs to a different ad account.')
+    daily = bool(adset.get('daily_budget'))
+    data: dict = {}
+    if budget is not None:
+        data['daily_budget' if daily else 'lifetime_budget'] = to_minor(budget, currency)
+    if end is not _KEEP:
+        if end is None:
+            if not daily:
+                raise MetaError('A total budget needs an end date.')
+            if adset.get('adset_schedule'):
+                raise MetaError('Ads with set hours need an end date.')
+            data['end_time'] = 0  # Meta: 0 = no end date (daily budget)
+        else:
+            if end <= timezone.now() + timedelta(hours=1):
+                raise MetaError('The end date must be at least an hour from now.')
+            data['end_time'] = end.isoformat()
+    if targeting is not None:
+        current = adset.get('targeting') or {}
+        spec = _targeting_spec(targeting, current.get('publisher_platforms') or ['facebook', 'instagram'])
+        # Keep Meta-side details we don't edit (e.g. positions on each platform).
+        for k in ('facebook_positions', 'instagram_positions', 'device_platforms'):
+            if current.get(k):
+                spec[k] = current[k]
+        data['targeting'] = spec
+    if not data:
+        return {}
+    try:
+        _post(adset_id, token, data)
+    except MetaError as e:
+        goal = _GOAL_OF.get(adset.get('optimization_goal') or '')
+        if goal and budget is not None and (minimum := learn_min_daily(goal, str(e))):
+            raise MetaError(f'For this goal Meta needs at least {currency} {minimum} per day.') from e
+        raise
+    return {k: ('…' if k == 'targeting' else v) for k, v in data.items()}
+

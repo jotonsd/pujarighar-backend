@@ -72,7 +72,7 @@ from .promo_push_views import list_promo_pushes, send_promo_push_view
 from .social_post_views import (
     social_connection_info, list_social_posts, create_social_post,
     cancel_social_post, retry_social_post, social_photo_file, sync_social_posts, delete_social_post_facebook, delete_social_post_platform,
-    ads_account_info, ads_account_daily, list_social_ads, ads_search, ads_estimate, boost_social_post, social_ad_campaign_action, meta_pixel_overview,
+    ads_account_info, ads_account_daily, list_social_ads, ads_search, ads_estimate, boost_social_post, social_ad_campaign_action, social_adset_update, meta_pixel_overview,
 )
 from .social_plan_views import (
     list_social_plan, create_social_plan, social_plan_detail, write_social_plan, approve_social_plan, clear_social_plan,
@@ -145,4 +145,8 @@ from .social_auto_reply_views import social_auto_reply, social_auto_reply_log  #
 from .social_engagement_views import (  # noqa: E402
     list_social_comments, social_story_media, social_post_comments, suggest_comment_replies, reply_social_comment, hide_social_comment, delete_social_comment,
     social_insights, social_engagement, social_templates, social_template_detail, social_ai_caption,
+)
+from .ad_tools_views import (
+    duplicate_ad, festivals, festival_detail, plan_boost, cancel_planned_boost,
+    ab_tests, stop_ab_test, ad_watch_events,
 )

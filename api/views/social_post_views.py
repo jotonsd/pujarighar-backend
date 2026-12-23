@@ -395,91 +395,70 @@ def ads_estimate(request):
 @api_view(['POST'])
 @permission_classes([IsAuthenticated, IsAdmin])
 def boost_social_post(request, pk):
+    from api.services import ad_boost_runner as runner
     post = SocialPost.objects.filter(pk=pk).first()
     if not post:
         return _error('Not found', 'Post not found', 404)
-    if post.post_type != SocialPost.TYPE_FEED:
-        return _error('Not supported', 'Only feed posts can be boosted, not stories')
-    d = request.data
-    platform = d.get('platform')
-    result = (post.results or {}).get(platform) or {}
-    if platform not in post.platforms or result.get('status') != 'ok' or not result.get('ids'):
-        return _error('Not live', 'This post is not live on that platform')
-    if platform == sps.FB and '_' not in str(result['ids'][0]):  # a video's own id, not a post id
-        return _error('Not supported', 'Videos posted from AI Media can only be boosted on Facebook itself')
-    goal = d.get('goal')
-    if goal not in ads.GOALS:
-        return _error('Invalid goal', 'Choose a goal')
-    destination = d.get('destination') or ''
-    if goal == 'MESSAGES' and destination not in ads.DESTINATIONS:
-        return _error('Invalid destination', 'Choose Automatic, or one or two of Messenger, WhatsApp and Instagram DM')
-    budget_type = d.get('budget_type')
-    if budget_type not in ('DAILY', 'LIFETIME'):
-        return _error('Invalid budget', 'Choose daily or total budget')
     try:
-        budget = Decimal(str(d.get('budget')))
-        days = int(d.get('days') or 0)
-    except (InvalidOperation, TypeError, ValueError):
-        return _error('Invalid budget', 'Budget and days must be numbers')
-    if not budget.is_finite() or budget <= 0:
-        return _error('Invalid budget', 'Budget must be more than 0')
-    # days=0: runs continuously until paused or stopped (Meta allows that only with a daily budget).
-    if days == 0 and budget_type != 'DAILY':
-        return _error('Invalid duration', 'Running continuously needs a daily budget')
-    if days < 0 or days > 90:
-        return _error('Invalid duration', 'Duration must be 1-90 days, or continuous')
-    targeting = d.get('targeting') or {}
-    if not isinstance(targeting, dict):
-        return _error('Invalid targeting', 'targeting must be an object')
-    try:
-        age_min, age_max = int(targeting.get('age_min', 13)), int(targeting.get('age_max', 65))
-    except (TypeError, ValueError):
-        return _error('Invalid age', 'Age must be a number')
-    if not (13 <= age_min <= age_max <= 65):
-        return _error('Invalid age', 'Age must be between 13 and 65')
-    if age_min < 18 and (targeting.get('interests') or targeting.get('genders') in ([1], [2])):
-        return _error('Not allowed by Meta', 'Interest or gender targeting needs minimum age 18 or more')
-    placements = [p for p in (d.get('placements') or []) if p in ('facebook', 'instagram')] or ['facebook', 'instagram']
-    # Business hours: {"start": 9, "end": 22} — shown only between those hours each day.
-    hours = None
-    raw_hours = d.get('hours')
-    if raw_hours:
-        try:
-            hours = (int(raw_hours.get('start')), int(raw_hours.get('end')))
-        except (AttributeError, TypeError, ValueError):
-            return _error('Invalid hours', 'Business hours must be numbers')
-        if not (0 <= hours[0] < hours[1] <= 24):
-            return _error('Invalid hours', 'Business hours must be within 0-24, start before end')
-        if budget_type != 'LIFETIME' or days < 1:
-            return _error('Invalid hours', 'Business hours need a total budget and an end date')
+        c = runner.clean(request.data)
+        media = runner.media_of(post, c['platform'])
+        campaign_id = runner.run(platform=c['platform'], media_id=media, label=runner.label_of(post), c=c)
+    except runner.BoostError as e:
+        return _error(e.title, e.detail, e.code)
+    logger.info(f'Boost of post {post.id} by {request.user.email}: campaign {campaign_id}, '
+                f'{c["budget"]} {c["budget_type"]} x {c["days"] or "continuous"}d')
+    return ApiResponse(message='Boost created', data={'campaign_id': campaign_id}, status_code=201)
 
-    account, err = _meta_call(ads.get_account_info)
+
+@api_view(['PATCH'])
+@permission_classes([IsAuthenticated, IsAdmin])
+def social_adset_update(request, adset_id):
+    """Edit a running boost: {budget?, end_date?: 'YYYY-MM-DD' | null, targeting?}."""
+    from datetime import datetime, time as dtime
+    if not _CAMPAIGN_ID.match(adset_id):
+        return _error('Invalid ad set', 'Invalid ad set id')
+    d = request.data
+    kwargs: dict = {}
+    if d.get('budget') not in (None, ''):
+        try:
+            budget = Decimal(str(d['budget']))
+        except (InvalidOperation, ValueError):
+            return _error('Invalid budget', 'Budget must be a number')
+        if not budget.is_finite() or budget <= 0:
+            return _error('Invalid budget', 'Budget must be more than 0')
+        kwargs['budget'] = budget
+    if 'end_date' in d:
+        if d['end_date'] in (None, ''):
+            kwargs['end'] = None
+        else:
+            try:
+                day = datetime.strptime(str(d['end_date']), '%Y-%m-%d').date()
+            except ValueError:
+                return _error('Invalid date', 'End date must be YYYY-MM-DD')
+            # Runs through the whole chosen day, shop time.
+            kwargs['end'] = timezone.make_aware(datetime.combine(day, dtime(23, 59)))
+    if d.get('targeting') is not None:
+        t = d['targeting']
+        if not isinstance(t, dict):
+            return _error('Invalid audience', 'targeting must be an object')
+        try:
+            age_min, age_max = int(t.get('age_min') or 18), int(t.get('age_max') or 65)
+        except (TypeError, ValueError):
+            return _error('Invalid audience', 'Age must be a number')
+        if not (13 <= age_min <= age_max <= 65):
+            return _error('Invalid audience', 'Age must be between 13 and 65')
+        if age_min < 18 and (t.get('interests') or (t.get('genders') or []) in ([1], [2])):
+            return _error('Not allowed by Meta', 'Interest or gender targeting needs minimum age 18 or more')
+        if not t.get('locations'):
+            return _error('Invalid audience', 'Pick at least one location')
+        kwargs['targeting'] = {**t, 'age_min': age_min, 'age_max': age_max}
+    if not kwargs:
+        return _error('Nothing to change', 'Change the budget, end date or audience')
+    changed, err = _meta_call(ads.update_adset, adset_id, **kwargs)
     if err:
         return err
-    if account['status'] != 'ACTIVE':
-        return _error('Ad account not active', f"Ad account status: {account['status']}")
-
-    label = (post.message or '').strip().splitlines()[0] if (post.message or '').strip() else ''
-    try:
-        campaign_id = ads.create_boost(
-            platform=platform, media_id=str(result['ids'][0]), label=label, goal=goal,
-            destination=destination, budget_type=budget_type, budget=budget, currency=account['currency'], days=days,
-            targeting={**targeting, 'age_min': age_min, 'age_max': age_max}, placements=placements, hours=hours,
-        )
-    except sps.MetaError as e:
-        minimum = ads.learn_min_daily(goal, str(e))
-        if minimum:
-            # Remembered: the boost screen now starts from this for the goal.
-            per = 'per day' if budget_type == 'DAILY' else 'per day of the run'
-            return _error('Budget too low', f'For this goal Meta needs at least {account["currency"]} {minimum} {per}. '
-                          f'Raise the budget and boost again.')
-        return _error('Meta refused the request', str(e), 502)
-    except Exception as e:
-        logger.error(f'Meta ads call failed: {e}', exc_info=True)
-        return _error('Could not reach Meta', str(e), 502)
-    logger.info(f'Boost of post {post.id} by {request.user.email}: campaign {campaign_id}, '
-                f'{budget} {account["currency"]} {budget_type} x {days or "continuous"}d')
-    return ApiResponse(message='Boost created', data={'campaign_id': campaign_id}, status_code=201)
+    logger.info(f'Ad set {adset_id} edited by {request.user.email}: {changed}')
+    return ApiResponse(message='Updated', data={'adset_id': adset_id, 'changed': list(changed)})
 
 
 @api_view(['POST'])
@@ -498,14 +477,24 @@ def social_ad_campaign_action(request, campaign_id):
 
 
 @api_view(['GET'])
-@permission_classes([IsAuthenticated, has_permission('social_posts', 'view')])
+@permission_classes([IsAuthenticated, has_permission('analytics', 'view')])
 def meta_pixel_overview(request):
-    """Admin → Meta Pixel page: Meta's event counts + our sales from ads."""
+    """Analytics → Pixel tab: Meta's event counts + our sales from ads,
+    for ?from=YYYY-MM-DD&to=YYYY-MM-DD (the page's date range, max 90 days)."""
+    from datetime import datetime, time as dtime
     from api.services import meta_events_service as mes
+    today = timezone.localdate()
     try:
-        days = int(request.query_params.get('days') or 7)
+        d_from = datetime.strptime(request.query_params.get('from') or '', '%Y-%m-%d').date()
+        d_to = datetime.strptime(request.query_params.get('to') or '', '%Y-%m-%d').date()
     except ValueError:
-        days = 7
-    days = days if days in (1, 7, 30) else 7
-    return ApiResponse(message='OK', data=mes.overview(days))
+        d_from, d_to = today - timedelta(days=6), today
+    d_to = min(d_to, today)
+    if d_from > d_to:
+        d_from = d_to
+    if (d_to - d_from).days > 89:
+        d_from = d_to - timedelta(days=89)
+    start = timezone.make_aware(datetime.combine(d_from, dtime.min))
+    end = timezone.make_aware(datetime.combine(d_to + timedelta(days=1), dtime.min))
+    return ApiResponse(message='OK', data={**mes.overview(start, end), 'from': d_from.isoformat(), 'to': d_to.isoformat()})
 
