@@ -12,6 +12,7 @@ is shown with the link to accept them.
 """
 import json
 import logging
+import re
 
 from api.models import SiteSetting
 from api.services import social_ads_service as ads
@@ -37,7 +38,9 @@ KINDS = {
 
 def _terms_hint(e: MetaError, account: str) -> MetaError:
     msg = str(e)
-    if 'terms' in msg.lower() or 'tos' in msg.lower():
+    # Only Meta's real "accept the terms" refusal — not any message that
+    # happens to contain those letters (e.g. a rule error).
+    if re.search(r'terms of service|\btos\b|terms not accepted|accept the .{0,40}terms', msg, re.I):
         return MetaError(f'{msg} — Accept Meta\'s Custom Audience terms once at '
                          f'https://business.facebook.com/ads/manage/customaudiences/tos/?act={account.removeprefix("act_")} '
                          f'then try again.')
