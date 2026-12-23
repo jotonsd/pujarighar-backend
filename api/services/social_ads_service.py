@@ -17,10 +17,12 @@ Meta's own numbers lag by roughly 15-30 minutes.
 """
 import json
 import logging
+import re
 from datetime import datetime, timedelta
 from decimal import Decimal
 
 import requests
+from django.core.cache import cache
 from django.utils import timezone
 
 from api.models import SiteSetting
@@ -129,6 +131,28 @@ _ACCOUNT_STATUS = {1: 'ACTIVE', 2: 'DISABLED', 3: 'UNSETTLED', 7: 'PENDING_RISK_
                    8: 'PENDING_SETTLEMENT', 9: 'IN_GRACE_PERIOD', 100: 'PENDING_CLOSURE', 101: 'CLOSED'}
 
 
+# Meta's account-wide min_daily_budget (e.g. ৳126) is only the floor for
+# impression-billed ads; goals like messages or clicks need more and Meta only
+# says so on refusal ("…budget must be more than BDT140.00…"). We remember
+# that per goal so the boost screen starts from the real minimum next time.
+_MIN_RE = re.compile(r'budget must be (?:more|greater) than\s*([A-Z]{3})?\s*৳?\s*([\d,]+(?:\.\d+)?)', re.I)
+_MIN_KEY = 'meta_ads_min_daily:{}'
+
+
+def learn_min_daily(goal: str, message: str) -> Decimal | None:
+    m = _MIN_RE.search(message or '')
+    if not m:
+        return None
+    # "more than 140" — the next whole unit is the real minimum.
+    amount = (Decimal(m.group(2).replace(',', '')) + 1).quantize(Decimal('1'))
+    cache.set(_MIN_KEY.format(goal), str(amount), 60 * 60 * 24 * 90)
+    return amount
+
+
+def learned_min_daily() -> dict[str, str]:
+    return {g: v for g in GOALS if (v := cache.get(_MIN_KEY.format(g)))}
+
+
 def get_account_info() -> dict:
     account, token, _ = _ads_credentials()
     info = _get(account, token, fields='name,currency,account_status,amount_spent,timezone_name,min_daily_budget')
@@ -149,6 +173,8 @@ def get_account_info() -> dict:
         'timezone':     info.get('timezone_name'),
         # Meta's smallest allowed daily budget for this account (e.g. ৳126).
         'min_daily_budget': from_minor(info.get('min_daily_budget'), currency),
+        # Higher minimums Meta told us about for particular goals (see learn_min_daily).
+        'min_daily_by_goal': learned_min_daily(),
         'last_30d': {
             'spend':       last30.get('spend') or '0',
             'reach':       int(last30.get('reach') or 0),

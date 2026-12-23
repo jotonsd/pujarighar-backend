@@ -460,13 +460,23 @@ def boost_social_post(request, pk):
         return _error('Ad account not active', f"Ad account status: {account['status']}")
 
     label = (post.message or '').strip().splitlines()[0] if (post.message or '').strip() else ''
-    campaign_id, err = _meta_call(
-        ads.create_boost, platform=platform, media_id=str(result['ids'][0]), label=label, goal=goal,
-        destination=destination, budget_type=budget_type, budget=budget, currency=account['currency'], days=days,
-        targeting={**targeting, 'age_min': age_min, 'age_max': age_max}, placements=placements, hours=hours,
-    )
-    if err:
-        return err
+    try:
+        campaign_id = ads.create_boost(
+            platform=platform, media_id=str(result['ids'][0]), label=label, goal=goal,
+            destination=destination, budget_type=budget_type, budget=budget, currency=account['currency'], days=days,
+            targeting={**targeting, 'age_min': age_min, 'age_max': age_max}, placements=placements, hours=hours,
+        )
+    except sps.MetaError as e:
+        minimum = ads.learn_min_daily(goal, str(e))
+        if minimum:
+            # Remembered: the boost screen now starts from this for the goal.
+            per = 'per day' if budget_type == 'DAILY' else 'per day of the run'
+            return _error('Budget too low', f'For this goal Meta needs at least {account["currency"]} {minimum} {per}. '
+                          f'Raise the budget and boost again.')
+        return _error('Meta refused the request', str(e), 502)
+    except Exception as e:
+        logger.error(f'Meta ads call failed: {e}', exc_info=True)
+        return _error('Could not reach Meta', str(e), 502)
     logger.info(f'Boost of post {post.id} by {request.user.email}: campaign {campaign_id}, '
                 f'{budget} {account["currency"]} {budget_type} x {days or "continuous"}d')
     return ApiResponse(message='Boost created', data={'campaign_id': campaign_id}, status_code=201)
