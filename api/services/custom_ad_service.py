@@ -58,10 +58,14 @@ def clean_link(link: str | None) -> str:
 # ── Uploads ─────────────────────────────────────────────────────────────────────
 
 def upload_image(f) -> str:
-    """A photo → JPEG (max 1080 px wide side kept up to 1920) → image hash."""
-    from PIL import Image
+    """A photo → JPEG (max 1920 px on the long side) → image hash."""
     if f.size > MAX_IMAGE_BYTES:
         raise MetaError('Photo is larger than 8 MB.')
+    return _upload_photo(f)
+
+
+def _upload_photo(f) -> str:
+    from PIL import Image
     try:
         img = Image.open(f)
         img.load()
@@ -215,3 +219,91 @@ def ai_text(topic: str, button: str, lang: str = 'bn') -> dict:
     except ValueError:
         raise MetaError('AI reply could not be read — try again.')
     return {'message': str(data.get('message') or '').strip()[:1500], 'headline': str(data.get('headline') or '').strip()[:100]}
+
+
+# ── Rebuilding a boost from its post ────────────────────────────────────────────
+# Meta refuses some existing posts for some goals ("The ad's creative is
+# incompatible with the objective…"): e.g. a post with a website link for
+# messages, or a photo post with no link for website visits. Then the boost
+# is made as a new ad from the same post's photos / video and text, with a
+# button that fits the goal. (It won't carry the post's likes and comments.)
+
+INCOMPATIBLE = re.compile(r'incompatible with the objective|not compatible with (?:the|this|your) (?:campaign )?objective', re.I)
+
+
+def _photo_hash_from_url(url: str) -> str:
+    if not isinstance(url, str) or not url.startswith('https://'):
+        raise MetaError('The post photo could not be read.')
+    resp = requests.get(url, timeout=30, stream=True)
+    if not resp.ok:
+        raise MetaError('The post photo could not be downloaded.')
+    data = b''
+    for chunk in resp.iter_content(64 * 1024):
+        data += chunk
+        if len(data) > MAX_IMAGE_BYTES:
+            raise MetaError('The post photo is larger than 8 MB.')
+    return _upload_photo(io.BytesIO(data))
+
+
+def _post_media(platform: str, media_id: str) -> dict:
+    """{message, link, photos: [url], video_id, thumbnail} of a live post."""
+    token = SiteSetting.get().facebook_page_access_token
+    if platform == 'facebook':
+        p = ads._get(media_id, token, fields='message,full_picture,attachments{media_type,type,url,unshimmed_url,'
+                                              'target{id},media{image{src}},subattachments.limit(10){media_type,media{image{src}}}}')
+        att = ((p.get('attachments') or {}).get('data') or [{}])[0]
+        subs = (att.get('subattachments') or {}).get('data') or []
+        photos = [s['media']['image']['src'] for s in subs
+                  if s.get('media_type') == 'photo' and (s.get('media') or {}).get('image', {}).get('src')]
+        if not photos and att.get('media_type') == 'photo':
+            photos = [(att.get('media') or {}).get('image', {}).get('src') or p.get('full_picture')]
+        link = (att.get('unshimmed_url') or att.get('url') or '') if att.get('type') == 'share' else ''
+        video = str((att.get('target') or {}).get('id') or '') if att.get('media_type') == 'video' else ''
+        if not photos and not video and p.get('full_picture'):
+            photos = [p['full_picture']]
+        return {'message': p.get('message') or '', 'link': link, 'photos': [u for u in photos if u][:MAX_CARDS],
+                'video_id': video, 'thumbnail': p.get('full_picture') or ''}
+    m = ads._get(media_id, token, fields='caption,media_type,media_url,thumbnail_url,children{media_type,media_url}')
+    if m.get('media_type') == 'VIDEO':
+        raise MetaError('Instagram videos can only be boosted with the Reach or Engagement goal.')
+    kids = (m.get('children') or {}).get('data') or []
+    photos = [k['media_url'] for k in kids if k.get('media_type') == 'IMAGE' and k.get('media_url')] or [m.get('media_url')]
+    return {'message': m.get('caption') or '', 'link': '', 'photos': [u for u in photos if u][:MAX_CARDS],
+            'video_id': '', 'thumbnail': ''}
+
+
+def creative_from_post(*, platform: str, media_id: str, goal: str, destination: str) -> dict:
+    """A new creative from the post's own media and text, its button fitting
+    the goal. Raises MetaError if the post can't be rebuilt."""
+    _, _, page_id = ads._ads_credentials()
+    post = _post_media(platform, media_id)
+    message = post['message'][:2000]
+    link = post['link'] if goal == 'TRAFFIC' and _URL.match(post['link'] or '') else site()
+
+    if goal == 'MESSAGES':
+        app = {'WHATSAPP': ('WHATSAPP_MESSAGE', 'WHATSAPP'),
+               'INSTAGRAM_DIRECT': ('INSTAGRAM_MESSAGE', 'INSTAGRAM_DIRECT')}.get(destination, ('MESSAGE_PAGE', 'MESSENGER'))
+        cta = {'type': app[0], 'value': {'app_destination': app[1]}}
+    else:
+        cta = {'type': 'SHOP_NOW' if goal == 'TRAFFIC' else 'LEARN_MORE', 'value': {'link': link}}
+
+    spec: dict = {'page_id': page_id}
+    if post['video_id']:
+        thumb = post['thumbnail'] or video_status(post['video_id'])['thumbnail']
+        spec['video_data'] = {'video_id': post['video_id'], 'message': message, 'image_url': thumb, 'call_to_action': cta}
+    elif len(post['photos']) > 1:
+        hashes = [_photo_hash_from_url(u) for u in post['photos']]
+        spec['link_data'] = {
+            'link': link, 'message': message, 'multi_share_optimized': False, 'multi_share_end_card': False,
+            'call_to_action': cta,
+            'child_attachments': [{'link': link, 'image_hash': h, 'call_to_action': cta} for h in hashes],
+        }
+    elif post['photos']:
+        spec['link_data'] = {'link': link, 'message': message, 'image_hash': _photo_hash_from_url(post['photos'][0]),
+                             'call_to_action': cta}
+    else:
+        raise MetaError('This post has no photo or video to make the ad from.')
+    creative: dict = {'object_story_spec': spec}
+    if goal == 'TRAFFIC':
+        creative['url_tags'] = ads.AD_URL_TAGS
+    return creative

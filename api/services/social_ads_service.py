@@ -546,22 +546,42 @@ def create_boost(*, platform: str, media_id: str, label: str, goal: str, destina
                 creative['instagram_user_id'] = _instagram_account_id(page_id, SiteSetting.get().facebook_page_access_token)
             except MetaError:
                 pass
-        try:
-            creative_id = _post(f'{account}/adcreatives', token, creative)['id']
-        except MetaError:
-            if 'url_tags' not in creative:
-                raise
-            # Tags are only for counting orders — never let them stop a boost.
-            logger.warning('Boost creative refused url_tags; retrying without them')
-            creative.pop('url_tags')
-            creative_id = _post(f'{account}/adcreatives', token, creative)['id']
+        def make_ad(cr: dict) -> None:
+            try:
+                creative_id = _post(f'{account}/adcreatives', token, cr)['id']
+            except MetaError as e:
+                if 'url_tags' not in cr or custom.INCOMPATIBLE.search(str(e)):
+                    raise
+                # Tags are only for counting orders — never let them stop a boost.
+                logger.warning('Boost creative refused url_tags; retrying without them')
+                cr.pop('url_tags')
+                creative_id = _post(f'{account}/adcreatives', token, cr)['id']
+            _post(f'{account}/ads', token, {
+                'name': name,
+                'adset_id': adset_id,
+                'creative': {'creative_id': creative_id},
+                'status': 'ACTIVE',
+            })
 
-        _post(f'{account}/ads', token, {
-            'name': name,
-            'adset_id': adset_id,
-            'creative': {'creative_id': creative_id},
-            'status': 'ACTIVE',
-        })
+        from api.services import custom_ad_service as custom
+        try:
+            make_ad(creative)
+        except MetaError as e:
+            if creative_spec or not custom.INCOMPATIBLE.search(str(e)):
+                raise
+            # Meta won't use this post as it is for this goal: make the same
+            # ad from the post's own photos / video and text instead.
+            logger.warning(f'Boost: post {media_id} refused for {goal} ({e}); rebuilding it as a new ad')
+            try:
+                rebuilt = custom.creative_from_post(platform=platform, media_id=media_id, goal=goal, destination=destination)
+            except MetaError as e2:
+                raise MetaError(f'{e} — and the ad could not be rebuilt from the post: {e2}') from e
+            rebuilt['name'] = name
+            ig = creative.get('instagram_user_id')
+            if ig:
+                rebuilt['instagram_user_id'] = ig
+                rebuilt['object_story_spec']['instagram_user_id'] = ig
+            make_ad(rebuilt)
         _post(campaign_id, token, {'status': 'ACTIVE'})
         return campaign_id
     except Exception:
