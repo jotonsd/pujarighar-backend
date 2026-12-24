@@ -153,6 +153,7 @@ urlpatterns = [
     path('orders/<str:pk>/exchange/',           views.create_exchange,    name='order-create-exchange'),
     path('orders/<str:pk>/courier/send/',       views.send_to_courier,    name='order-courier-send'),
     path('orders/<str:pk>/courier/status/',     views.courier_status,     name='order-courier-status'),
+    path('orders/<str:pk>/courier/cod-updated/', views.courier_cod_updated, name='order-courier-cod-updated'),
     path('orders/<str:pk>/update-shipping/',   views.update_shipping,    name='order-update-shipping'),
     path('orders/<str:pk>/detect-shipping-location/', views.detect_shipping_location, name='order-detect-shipping-location'),
     path('orders/<str:pk>/items/add/',                   views.add_order_item,    name='order-item-add'),

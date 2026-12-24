@@ -67,6 +67,8 @@ def sync_status(order: SalesOrder) -> SalesOrder:
         else:
             order.payment_status = 'PARTIAL'
     order.save(update_fields=['amount_paid', 'payment_status'])
+    from api.services.courier_cod_service import flag_cod_change
+    flag_cod_change(order)  # an advance lowers what the courier should collect
     return order
 
 

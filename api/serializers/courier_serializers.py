@@ -84,6 +84,7 @@ class CourierConsignmentSerializer(serializers.ModelSerializer):
             'id', 'order_id', 'order_number', 'provider', 'provider_code', 'provider_name',
             'consignment_id', 'tracking_code', 'status', 'cod_amount', 'delivery_charge', 'weight',
             'tracking_message', 'tracking_url', 'created_at', 'updated_at', 'events',
+            'cod_update_amount', 'cod_update_since',
         ]
 
     def get_tracking_url(self, obj):

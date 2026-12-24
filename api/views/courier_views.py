@@ -234,6 +234,20 @@ def courier_status(request, pk):
         return api_error(e)
 
 
+@api_view(['POST'])
+@permission_classes([IsAuthenticated, has_any_permission(('courier', 'edit'), ('orders', 'edit'))])
+def courier_cod_updated(request, pk):
+    """Staff set the new amount to collect in the courier's merchant panel."""
+    from api.services.courier_cod_service import mark_cod_updated
+    try:
+        order = SalesOrder.objects.get(**order_pk_filter(pk))
+        consignment = order.courier_consignment
+    except (SalesOrder.DoesNotExist, CourierConsignment.DoesNotExist, ValueError, ValidationError):
+        return ApiResponse(message='Consignment not found', errors='Not found', status_code=404)
+    updated = mark_cod_updated(consignment, request.user)
+    return ApiResponse(message='Marked updated', data=CourierConsignmentSerializer(updated).data)
+
+
 @api_view(['GET'])
 @permission_classes([IsAuthenticated, has_permission('courier', 'view')])
 def list_consignments(request):

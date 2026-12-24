@@ -2488,6 +2488,12 @@ class CourierConsignment(BaseModel):
     tracking_message = models.TextField(blank=True, default='')
     raw_response     = models.JSONField(default=dict, blank=True)
     created_by       = models.ForeignKey(User, null=True, blank=True, on_delete=models.SET_NULL)
+    # The order's amount to collect changed after booking (items edited, an
+    # advance recorded …) and no courier API can change a booked parcel: the
+    # new amount waits here until staff set it in the courier's own merchant
+    # panel and tick it done (see courier_cod_service).
+    cod_update_amount = models.DecimalField(max_digits=10, decimal_places=2, null=True, blank=True)
+    cod_update_since  = models.DateTimeField(null=True, blank=True)
 
     def __str__(self):
         return f'{self.provider.code} — {self.tracking_code or self.consignment_id}'

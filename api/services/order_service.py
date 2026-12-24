@@ -92,6 +92,12 @@ def _notify_order_edit(order: SalesOrder, title_bn: str, title_en: str, body_bn:
     send_telegram_message(telegram_text)
 
 
+# Items can be added / changed / removed until the parcel is picked up. If it's
+# already booked with a courier, the new amount to collect is flagged for
+# staff to set in the courier's panel (courier_cod_service).
+ITEM_EDIT_STATUSES = ('PENDING', 'CONFIRMED', 'PACKED', 'ASSIGNED')
+
+
 class OrderService:
 
     def list_orders(self, user: User, params: dict):
@@ -738,10 +744,10 @@ class OrderService:
         so COGS/Revenue/AR stay correct. Scoped to PENDING/CONFIRMED only,
         mirroring apply_discount's own gate.
         """
-        if order.status not in ('PENDING', 'CONFIRMED'):
+        if order.status not in ITEM_EDIT_STATUSES:
             raise ValidationError({
-                'message_bn': 'শুধুমাত্র পেন্ডিং বা নিশ্চিত অর্ডারের পরিমাণ পরিবর্তন করা যায়',
-                'message_en': 'Quantity can only be changed on pending or confirmed orders',
+                'message_bn': 'কুরিয়ার পিকআপের পর পরিমাণ পরিবর্তন করা যায় না',
+                'message_en': 'Quantity can no longer be changed once the parcel is picked up',
             })
         if order.payment_status == 'PAID':
             raise ValidationError({
@@ -780,10 +786,10 @@ class OrderService:
         separate order-level adjustment line, so it reads naturally on the
         invoice instead of as an unexplained extra charge. Same gate as
         update_item_quantity; never touches stock (quantity is unchanged)."""
-        if order.status not in ('PENDING', 'CONFIRMED'):
+        if order.status not in ITEM_EDIT_STATUSES:
             raise ValidationError({
-                'message_bn': 'শুধুমাত্র পেন্ডিং বা নিশ্চিত অর্ডারের দাম পরিবর্তন করা যায়',
-                'message_en': 'Price can only be changed on pending or confirmed orders',
+                'message_bn': 'কুরিয়ার পিকআপের পর দাম পরিবর্তন করা যায় না',
+                'message_en': 'Price can no longer be changed once the parcel is picked up',
             })
         if order.payment_status == 'PAID':
             raise ValidationError({
@@ -823,10 +829,10 @@ class OrderService:
         already on the order, bumps that line's quantity instead of
         creating a duplicate row (mirrors how re-adding an item already in
         the cart behaves at checkout)."""
-        if order.status not in ('PENDING', 'CONFIRMED'):
+        if order.status not in ITEM_EDIT_STATUSES:
             raise ValidationError({
-                'message_bn': 'শুধুমাত্র পেন্ডিং বা নিশ্চিত অর্ডারে পণ্য যোগ করা যায়',
-                'message_en': 'Products can only be added to pending or confirmed orders',
+                'message_bn': 'কুরিয়ার পিকআপের পর পণ্য যোগ করা যায় না',
+                'message_en': 'Products can no longer be added once the parcel is picked up',
             })
         if order.payment_status == 'PAID':
             raise ValidationError({
@@ -870,10 +876,10 @@ class OrderService:
         """Remove a mistakenly-added line item from a not-yet-shipped order —
         same gate and stock/totals/journal reconciliation as
         update_item_quantity, treating the removal as a drop to zero."""
-        if order.status not in ('PENDING', 'CONFIRMED'):
+        if order.status not in ITEM_EDIT_STATUSES:
             raise ValidationError({
-                'message_bn': 'শুধুমাত্র পেন্ডিং বা নিশ্চিত অর্ডার থেকে পণ্য মুছা যায়',
-                'message_en': 'Items can only be removed from pending or confirmed orders',
+                'message_bn': 'কুরিয়ার পিকআপের পর পণ্য মুছা যায় না',
+                'message_en': 'Items can no longer be removed once the parcel is picked up',
             })
         if order.payment_status == 'PAID':
             raise ValidationError({
@@ -1140,6 +1146,8 @@ class OrderService:
         neither exists yet (the common case — unpaid COD), there's nothing
         posted to fix; whichever journal is created later will compute COGS
         fresh from the now-corrected item quantities."""
+        from api.services.courier_cod_service import flag_cod_change
+        flag_cod_change(order)  # the total changed: a booked parcel may now collect the wrong amount
         entry = JournalEntry.objects.filter(
             reference_id=order.id, reference_type__in=('SALE', 'PAYMENT'),
         ).first()
