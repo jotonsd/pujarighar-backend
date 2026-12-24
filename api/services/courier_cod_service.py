@@ -3,7 +3,7 @@
 Pathao / Carrybee / Steadfast give no API to change a parcel after it's
 booked. So when an order's amount to collect changes before pickup (items
 added/removed/changed, a discount, an advance payment …), the new amount is
-stored on the consignment, admins get a notification + Telegram message, and
+stored on the consignment, admins get a notification + a courier-group Telegram message, and
 the order page shows a banner until staff set it in the courier's merchant
 panel and tick "updated" (mark_cod_updated).
 """
@@ -50,22 +50,35 @@ def flag_cod_change(order: SalesOrder) -> None:
 
 
 def _notify(order: SalesOrder, c: CourierConsignment, due: Decimal) -> None:
-    from api.services.order_service import _notify_order_edit
+    """In-app notification for admins + the courier Telegram group (not the
+    main order-alerts group)."""
+    from api.models import Notification
+    from api.services.notification_recipients import get_notified_users
+    from api.services.notification_ws import broadcast_notifications
+    from api.services.telegram_service import send_courier_telegram_message
     old = f'{c.cod_amount:.0f}'
     new = f'{due:.0f}'
     courier = c.provider.name
     ref = c.tracking_code or c.consignment_id
     try:
-        _notify_order_edit(
-            order,
-            title_bn=f'কুরিয়ারে COD আপডেট করুন — {order.order_number}',
-            title_en=f'Update COD at the courier — {order.order_number}',
-            body_bn=f'{courier} এখনো ৳{old} নেবে। মার্চেন্ট প্যানেলে ({ref}) ৳{new} করুন।',
-            body_en=f'{courier} will still collect ৳{old}. Change it to ৳{new} in the merchant panel ({ref}).',
-            telegram_text=(f'⚠️ COD update needed at {courier}\n'
-                           f'Order: {order.order_number}\nConsignment: {ref}\n'
-                           f'Courier has: ৳{old}\nShould collect: ৳{new}\n'
-                           f'Change it in the {courier} merchant panel, then tick "Updated" on the order.'),
+        notifications = [
+            Notification(
+                user=admin,
+                title_bn=f'কুরিয়ারে COD আপডেট করুন — {order.order_number}',
+                title_en=f'Update COD at the courier — {order.order_number}',
+                body_bn=f'{courier} এখনো ৳{old} নেবে। মার্চেন্ট প্যানেলে ({ref}) ৳{new} করুন।',
+                body_en=f'{courier} will still collect ৳{old}. Change it to ৳{new} in the merchant panel ({ref}).',
+                reference_type='ORDER_EDITED', reference_id=str(order.legacy_uuid),
+            )
+            for admin in get_notified_users()
+        ]
+        Notification.objects.bulk_create(notifications)
+        broadcast_notifications(notifications)
+        send_courier_telegram_message(
+            f'⚠️ COD update needed at {courier}\n'
+            f'Order: {order.order_number}\nConsignment: {ref}\n'
+            f'Courier has: ৳{old}\nShould collect: ৳{new}\n'
+            f'Change it in the {courier} merchant panel, then tick "Updated" on the order.'
         )
     except Exception as e:  # noqa: BLE001 — a failed ping must not break the edit
         logger.warning(f'COD update notification failed for {order.order_number}: {e}')
