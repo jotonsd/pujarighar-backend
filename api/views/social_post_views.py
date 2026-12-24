@@ -324,7 +324,10 @@ def _post_lookup() -> dict[str, str]:
     lookup = {}
     for pk, results in SocialPost.objects.exclude(results={}).values_list('id', 'results'):
         for r in (results or {}).values():
-            for mid in (r or {}).get('ids') or []:
+            # Per-platform dicts — but a skipped planned post stores {'error': '…'} (a plain string).
+            if not isinstance(r, dict):
+                continue
+            for mid in r.get('ids') or []:
                 lookup[str(mid)] = str(pk)
     return lookup
 
