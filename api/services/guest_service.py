@@ -16,12 +16,11 @@ from api.services.system_users import get_system_user
 from api.utils.order_number import generate_order_number
 from api.utils.journal_number import next_entry_number
 
-_DHAKA_DISTRICTS = {'dhaka', 'ঢাকা'}
+from api.utils.delivery_zone import zone_of
 
-def _delivery_charge(district: str, zone: str | None = None, weight: Decimal | None = None) -> Decimal:
-    resolved_zone = zone if zone in ('inside', 'outside') else (
-        'inside' if district.strip().lower() in _DHAKA_DISTRICTS else 'outside'
-    )
+def _delivery_charge(district: str, zone: str | None = None, weight: Decimal | None = None, address: str = '') -> Decimal:
+    # The zone the customer picked wins; otherwise only Dhaka city is inside.
+    resolved_zone = zone if zone in ('inside', 'outside') else zone_of(district, address)
     return DeliveryCharge.get().charge_for(resolved_zone, weight)
 
 
@@ -126,7 +125,7 @@ class GuestCheckoutService:
         zone              = validated_data.get('delivery_zone')
         total_weight      = _cart_weight(items)
         delivery          = Decimal('0') if (apply_deliv and _all_free_delivery(items)) else (
-            _delivery_charge(shipping.get('district', ''), zone, _chargeable_weight(items)) if apply_deliv else Decimal('0')
+            _delivery_charge(shipping.get('district', ''), zone, _chargeable_weight(items), f"{shipping.get('address_bn', '')} {shipping.get('thana', '')}") if apply_deliv else Decimal('0')
         )
         free_delivery_min = SiteSetting.get().free_delivery_min_subtotal
         if apply_deliv and free_delivery_min > 0 and subtotal >= free_delivery_min:
@@ -251,7 +250,7 @@ class GuestCheckoutService:
         zone              = validated_data.get('delivery_zone')
         total_weight      = _cart_weight(items)
         delivery          = Decimal('0') if (apply_deliv and _all_free_delivery(items)) else (
-            _delivery_charge(shipping.get('district', ''), zone, _chargeable_weight(items)) if apply_deliv else Decimal('0')
+            _delivery_charge(shipping.get('district', ''), zone, _chargeable_weight(items), f"{shipping.get('address_bn', '')} {shipping.get('thana', '')}") if apply_deliv else Decimal('0')
         )
         free_delivery_min = SiteSetting.get().free_delivery_min_subtotal
         if apply_deliv and free_delivery_min > 0 and subtotal >= free_delivery_min:

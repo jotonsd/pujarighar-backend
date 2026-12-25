@@ -15,12 +15,11 @@ from api.services.notification_ws import broadcast_notification, broadcast_notif
 from api.services.push_service import send_push_to_user
 from api.utils.order_number import generate_order_number
 
-_DHAKA_DISTRICTS = {'dhaka', 'ঢাকা'}
+from api.utils.delivery_zone import zone_of
 
-def _delivery_charge(district: str, zone: str | None = None, weight: Decimal | None = None) -> Decimal:
-    resolved_zone = zone if zone in ('inside', 'outside') else (
-        'inside' if district.strip().lower() in _DHAKA_DISTRICTS else 'outside'
-    )
+def _delivery_charge(district: str, zone: str | None = None, weight: Decimal | None = None, address: str = '') -> Decimal:
+    # The zone the customer picked wins; otherwise only Dhaka city is inside.
+    resolved_zone = zone if zone in ('inside', 'outside') else zone_of(district, address)
     return DeliveryCharge.get().charge_for(resolved_zone, weight)
 
 

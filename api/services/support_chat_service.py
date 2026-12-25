@@ -880,7 +880,7 @@ def _get_contact_info() -> dict:
     }
 
 
-_DHAKA_DISTRICTS = {'dhaka', 'ঢাকা'}
+from api.utils.delivery_zone import zone_of
 
 
 def _serialize_candidates(products: list) -> list:
@@ -1200,7 +1200,7 @@ def _build_order_preview(
         })
 
     dc = DeliveryCharge.get()
-    delivery = dc.inside_dhaka if (district or '').strip().lower() in _DHAKA_DISTRICTS else dc.outside_dhaka
+    delivery = dc.inside_dhaka if zone_of(district or '') == 'inside' else dc.outside_dhaka
     grand_total = subtotal + delivery
 
     return {

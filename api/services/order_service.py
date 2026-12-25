@@ -22,7 +22,20 @@ from api.services.telegram_service import send_telegram_message
 # Same district-set checkout_service.py/guest_service.py use to pick a zone
 # when the customer didn't explicitly choose one — the order itself has no
 # stored zone to recompute from later, so this is re-derived the same way.
-_DHAKA_DISTRICTS = {'dhaka', 'ঢাকা'}
+from api.utils.delivery_zone import zone_of
+
+
+def _order_zone(order: SalesOrder) -> str:
+    """The zone an order is being charged for: the one its current delivery
+    charge matches (what the customer picked at checkout, or staff changed),
+    else from its address — only Dhaka city is inside."""
+    weight = order.estimated_weight_kg
+    if order.delivery_charge and order.delivery_charge > 0:
+        dc = DeliveryCharge.get()
+        matches = [z for z in ('inside', 'outside') if dc.charge_for(z, weight) == order.delivery_charge]
+        if len(matches) == 1:
+            return matches[0]
+    return zone_of(order.shipping_district or '', order.shipping_address_bn or order.shipping_address_en or '', order.shipping_thana or '')
 
 from api.partner_api.commission import sync_commission
 
@@ -367,7 +380,7 @@ class OrderService:
         if not weight or order.payment_status == 'PAID' or order.delivery_charge_waived:
             return order
 
-        zone = 'inside' if (order.shipping_district or '').strip().lower() in _DHAKA_DISTRICTS else 'outside'
+        zone = _order_zone(order)
         new_charge = DeliveryCharge.get().charge_for(zone, weight)
         if new_charge == order.delivery_charge:
             return order
@@ -647,7 +660,7 @@ class OrderService:
                 'message_en': 'This order already has a delivery charge',
             })
 
-        zone = 'inside' if (order.shipping_district or '').strip().lower() in _DHAKA_DISTRICTS else 'outside'
+        zone = zone_of(order.shipping_district or '', order.shipping_address_bn or order.shipping_address_en or '', order.shipping_thana or '')
         new_charge = DeliveryCharge.get().charge_for(zone, order.estimated_weight_kg)
         if new_charge <= 0:
             raise ValidationError({
@@ -1544,7 +1557,7 @@ class OrderService:
         # CheckoutService._all_free_delivery.
         all_free_delivery = bool(resolved_replacements) and all(p.has_free_delivery() for p, v, q in resolved_replacements)
 
-        zone = 'inside' if (original_order.shipping_district or '').strip().lower() in _DHAKA_DISTRICTS else 'outside'
+        zone = _order_zone(original_order)
         if delivery_charge_waived or all_free_delivery:
             delivery = Decimal('0')
         else:

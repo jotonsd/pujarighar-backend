@@ -1,8 +1,9 @@
 """AI backup for checkout's inside/outside Dhaka pick.
 
 The storefront first decides from the district / area names itself (free,
-instant — frontend utils/deliveryZone.ts). Only an address it can't place
-comes here: Gemini (→ Agnes fallback) names the district once. Answers are
+instant — frontend utils/deliveryZone.ts, backend api/utils/delivery_zone.py).
+Only an address those can't place comes here: Gemini (→ Agnes fallback)
+names the district and whether it's Dhaka city, once. Only Dhaka city is inside. Answers are
 cached per address, and the whole site is capped per day so a public
 endpoint can't run up the AI bill.
 """
@@ -29,6 +30,10 @@ def guess(address: str, district: str = '', thana: str = '') -> str | None:
     text = ', '.join(p for p in (_norm(address), _norm(thana), _norm(district)) if p)
     if len(text) < 6:
         return None
+    from api.utils.delivery_zone import detect_zone
+    known = detect_zone(district, address, thana)  # the free rules first (same as the storefront)
+    if known:
+        return known
     key = 'zone_guess:' + hashlib.sha1(text.encode()).hexdigest()
     hit = cache.get(key)
     if hit is not None:
@@ -46,9 +51,11 @@ def guess(address: str, district: str = '', thana: str = '') -> str | None:
     prompt = (
         'A customer in Bangladesh typed this delivery address (Bangla or English, may be informal):\n'
         f'"{text}"\n\n'
-        'Which of Bangladesh\'s 64 districts is it in? Reply as JSON: '
-        '{"district": "<English district name or empty>", "confident": true|false}. '
-        'Only set confident true if the address clearly points to one district. Do not guess from a road or shop name alone.'
+        'Which of Bangladesh\'s 64 districts is it in, and is it inside Dhaka city '
+        '(Dhaka North / South City Corporation area)? Savar, Ashulia, Keraniganj, Dhamrai, Dohar and Nawabganj '
+        'are in Dhaka district but NOT Dhaka city. Reply as JSON: '
+        '{"district": "<English district name or empty>", "dhaka_city": true|false, "confident": true|false}. '
+        'Only set confident true if the address clearly points to one place. Do not guess from a road or shop name alone.'
     )
     try:
         raw = _gemini(prompt, as_json=True, temperature=0)
@@ -59,6 +66,7 @@ def guess(address: str, district: str = '', thana: str = '') -> str | None:
     district_name = str(data.get('district') or '').strip().lower()
     zone = None
     if data.get('confident') is True and district_name:
-        zone = 'inside' if district_name == 'dhaka' else 'outside'
+        # Only Dhaka city is inside; anywhere else (Savar, other districts) is outside.
+        zone = 'inside' if district_name == 'dhaka' and data.get('dhaka_city') is True else 'outside'
     cache.set(key, zone or '', _CACHE_TTL)
     return zone
