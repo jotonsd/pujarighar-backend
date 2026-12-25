@@ -508,9 +508,11 @@ class ProductService:
 class StockService:
 
     def get_stock_detail(self, product: Product) -> dict:
+        # Every movement, newest first (was an unordered first 20 — older ones went missing).
+        # Capped only as a safety net for a product with years of daily sales.
         movements = StockMovement.objects.filter(product=product).select_related(
             'created_by', 'variant',
-        ).prefetch_related('variant__attribute_values__attribute_value')[:20]
+        ).prefetch_related('variant__attribute_values__attribute_value').order_by('-created_at', '-id')[:2000]
         return {
             'stock_on_hand': str(product.stock_on_hand),
             'movements':     movements,
