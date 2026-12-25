@@ -86,7 +86,7 @@ from .review_views import (
     list_pending_reviews, approve_review, delete_review,
 )
 from .invoice_views import download_invoice, generate_pos_draft_bill
-from .delivery_charge_views import get_delivery_charges, update_delivery_charges
+from .delivery_charge_views import get_delivery_charges, update_delivery_charges, guess_delivery_zone
 from .cashback_views import list_cashback_tiers, create_cashback_tier, update_cashback_tier, delete_cashback_tier
 from .supplier_views import (
     list_suppliers, create_supplier, get_supplier, update_supplier, delete_supplier,

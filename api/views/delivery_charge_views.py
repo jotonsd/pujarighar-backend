@@ -1,7 +1,8 @@
 import logging
 from decimal import Decimal, InvalidOperation
-from rest_framework.decorators import api_view, permission_classes
+from rest_framework.decorators import api_view, permission_classes, throttle_classes
 from rest_framework.permissions import AllowAny, IsAuthenticated
+from rest_framework.throttling import SimpleRateThrottle
 
 from api.models import DeliveryCharge
 from api.permissions import has_permission
@@ -81,3 +82,23 @@ def update_delivery_charges(request):
     charge.save()
     logger.info(f'Delivery charges updated by {request.user.email}: inside={charge.inside_dhaka} outside={charge.outside_dhaka}')
     return ApiResponse(message='Delivery charges updated', data=_serialize(charge))
+
+
+class ZoneGuessThrottle(SimpleRateThrottle):
+    # May call the AI — capped per IP for guests and logged-in customers alike.
+    scope = 'zone_guess'
+    rate = '10/min'
+
+    def get_cache_key(self, request, view):
+        return self.cache_format % {'scope': self.scope, 'ident': self.get_ident(request)}
+
+
+@api_view(['POST'])
+@permission_classes([AllowAny])
+@throttle_classes([ZoneGuessThrottle])
+def guess_delivery_zone(request):
+    """AI backup for an address the storefront couldn't place itself."""
+    from api.services.zone_guess_service import guess
+    d = request.data if isinstance(request.data, dict) else {}
+    zone = guess(str(d.get('address') or ''), str(d.get('district') or ''), str(d.get('thana') or ''))
+    return ApiResponse(message='OK', data={'zone': zone})

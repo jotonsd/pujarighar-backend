@@ -254,6 +254,7 @@ urlpatterns = [
     # ─── Delivery Charges ─────────────────────────────────────────────────────
     path('delivery-charges/',        views.get_delivery_charges,    name='delivery-charges-get'),
     path('delivery-charges/update/', views.update_delivery_charges, name='delivery-charges-update'),
+    path('delivery-zone/guess/',     views.guess_delivery_zone,     name='delivery-zone-guess'),
 
     # ─── Cashback Tiers ───────────────────────────────────────────────────────
     path('cashback/',              views.list_cashback_tiers,   name='cashback-list'),
