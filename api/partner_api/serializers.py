@@ -14,7 +14,7 @@ _STATUS_LABELS_EN = {
     'PENDING': 'Pending', 'CONFIRMED': 'Confirmed', 'PACKED': 'Packed',
     'ASSIGNED': 'Ready for delivery', 'PICKED': 'Picked up', 'RIDER_ASSIGNED': 'Rider assigned',
     'ON_THE_WAY': 'On the way', 'DELIVERED': 'Delivered',
-    'PARTIALLY_DELIVERED': 'Partially delivered', 'RETURNED': 'Returned',
+    'PARTIALLY_DELIVERED': 'Partially delivered', 'RETURNING': 'Returning', 'RETURNED': 'Returned',
     'EXCHANGED': 'Exchanged', 'CANCELLED': 'Cancelled',
 }
 CANCELLABLE_STATUSES = ('PENDING', 'CONFIRMED')

@@ -31,7 +31,7 @@ DEFAULT_AUDIENCE = {
     'locations': [{'key': 'BD', 'name': 'Bangladesh', 'type': 'country'}],
     'age_min': 20, 'age_max': 60, 'genders': [], 'interests': [],
 }
-_DEAD = ('CANCELLED', 'RETURNED')
+_DEAD = ('CANCELLED', 'RETURNING', 'RETURNED')
 
 
 def _round_budget(v: Decimal) -> Decimal:

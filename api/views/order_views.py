@@ -341,6 +341,44 @@ def return_order(request, pk):
         return api_error(e)
 
 
+def _undelivered_return(request, pk, start: bool):
+    try:
+        order = _svc.get_order(pk)
+    except (SalesOrder.DoesNotExist, ValueError, ValidationError):
+        return ApiResponse(message="Order not found", errors="Not found", status_code=404)
+    if request.user.role.code == 'DELIVERY' and (not hasattr(order, 'delivery') or order.delivery.delivery_person != request.user):
+        return ApiResponse(message="Permission denied", errors="Forbidden", status_code=403)
+    allowed = OrderService.UNDELIVERED_OUT_STATUSES + (() if start else ('RETURNING',))
+    if order.status not in allowed:
+        return ApiResponse(message="Not allowed now", errors="এই অবস্থায় ফেরত চিহ্নিত করা যাবে না", status_code=422)
+    note = (request.data.get('note') or '').strip()[:300]
+    try:
+        if start:
+            updated = _svc.start_return(order, request.user, note, note)
+        else:
+            updated = _svc.receive_return(order, request.user, note, note)
+    except Exception as e:
+        return api_error(e)
+    return ApiResponse(
+        message="Returning" if start else "Parcel received back",
+        data=SalesOrderSerializer(updated, context={'request': request}).data,
+    )
+
+
+@api_view(['POST'])
+@permission_classes([IsAuthenticated, IsAdminOrDelivery])
+def start_return_order(request, pk):
+    """Delivery failed — the parcel is on its way back (no stock/money change yet)."""
+    return _undelivered_return(request, pk, start=True)
+
+
+@api_view(['POST'])
+@permission_classes([IsAuthenticated, IsAdminOrDelivery])
+def receive_return_order(request, pk):
+    """An undelivered parcel is back with us: stock in, booked amounts reversed."""
+    return _undelivered_return(request, pk, start=False)
+
+
 @api_view(['POST'])
 @permission_classes([IsAuthenticated, IsAdminOrDelivery])
 def mark_cod_paid(request, pk):
@@ -437,7 +475,7 @@ def send_payment_link(request, pk):
         return ApiResponse(message='Order already paid', errors='Order already paid', status_code=422)
     if order.payment_status == 'PARTIAL':
         return ApiResponse(message='Partly paid order', errors='এই অর্ডারের কিছু টাকা আগেই নেওয়া হয়েছে — বাকিটা ডেলিভারিতে নিন', status_code=422)
-    if order.status in ('CANCELLED', 'RETURNED'):
+    if order.status in ('CANCELLED', 'RETURNING', 'RETURNED'):
         return ApiResponse(message='Order is cancelled/returned', errors='Order is cancelled/returned', status_code=422)
     enabled = set(PaymentMethod.objects.filter(code__in=('MANUAL_QR', 'SSLCOMMERZ'), is_enabled=True).values_list('code', flat=True))
     # Which link to make. The admin picks when both are possible; otherwise an
@@ -488,7 +526,7 @@ def send_payment_link(request, pk):
 
 def _accepts_qr_receipt(order) -> bool:
     if order.payment_method == 'MANUAL_QR':
-        return order.payment_status == 'UNPAID' and order.status not in ('CANCELLED', 'RETURNED')
+        return order.payment_status == 'UNPAID' and order.status not in ('CANCELLED', 'RETURNING', 'RETURNED')
     return bool(order.qr_link_sent_at) and can_use_qr_link(order)
 
 
@@ -758,7 +796,7 @@ def pay_order(request, pk):
         return ApiResponse(message="Permission denied", errors="Forbidden", status_code=403)
     if order.payment_status in ('PAID', 'PARTIAL'):
         return ApiResponse(message="Already paid", errors="This order is already paid", status_code=400)
-    if order.status in ('CANCELLED', 'RETURNED', 'EXCHANGED'):
+    if order.status in ('CANCELLED', 'RETURNING', 'RETURNED', 'EXCHANGED'):
         return ApiResponse(message="Cannot pay for this order", errors="Invalid order status", status_code=400)
 
     payment_method = request.data.get('payment_method', 'SSLCOMMERZ')

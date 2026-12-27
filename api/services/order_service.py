@@ -942,6 +942,77 @@ class OrderService:
         sync_commission(order, user)
         return order
 
+    # Statuses an order can be in while the parcel is out with the courier or
+    # rider and not yet delivered — where a return-before-delivery can start.
+    UNDELIVERED_OUT_STATUSES = ('ASSIGNED', 'PICKED', 'RIDER_ASSIGNED', 'ON_THE_WAY')
+
+    @transaction.atomic
+    def start_return(self, order: SalesOrder, user: User, note_bn: str = '', note_en: str = '') -> SalesOrder:
+        """The parcel couldn't be delivered and is coming back to us. Nothing
+        money- or stock-wise happens yet: that waits for receive_return(),
+        once the parcel is actually back in hand."""
+        return self._transition(order, 'RETURNING', user, note_bn, note_en)
+
+    @transaction.atomic
+    def receive_return(self, order: SalesOrder, user: User, note_bn: str = '', note_en: str = '') -> SalesOrder:
+        """A parcel that was never delivered is back with us (from RETURNING,
+        or straight from any out-for-delivery status). Like cancel(): stock
+        back, reverse whatever was already booked, store credit back to the
+        wallet. On top of that, a courier parcel books what the courier
+        collected on a paid return (the customer paid only the delivery
+        charge) as delivery income, and the courier's fee as an expense."""
+        if order.status == 'DELIVERED':
+            return self.return_order(order, user, note_bn, note_en)
+        order = self._transition(order, 'RETURNED', user, note_bn, note_en)
+        for item in order.items.select_related('product'):
+            StockMovement.objects.create(
+                product=item.product, variant=item.variant, movement_type='RETURN',
+                quantity=item.quantity, reference_id=order.id, created_by=user,
+            )
+        if JournalEntry.objects.filter(reference_id=order.id, reference_type='PAYMENT').exists():
+            self._create_return_journal(order, user)
+            if order.payment_status == 'PAID':
+                order.payment_status = 'UNPAID'
+                order.save(update_fields=['payment_status'])
+        elif JournalEntry.objects.filter(reference_id=order.id, reference_type='SALE').exists():
+            self._create_sale_reversal_journal(order, user)
+        cb_used = Decimal(str(order.cashback_used or 0))
+        if cb_used > 0 and not order.is_guest and order.customer_id:
+            order.customer.profile.cashback_balance = F('cashback_balance') + cb_used
+            order.customer.profile.save(update_fields=['cashback_balance'])
+
+        from api.models import CourierConsignment
+        consignment = CourierConsignment.objects.filter(order=order).select_related('provider').first()
+        if consignment:
+            collected = Decimal(str((consignment.raw_response or {}).get('paid_return_collected') or 0))
+            # Nothing else was collected — keeps the courier's COD fee (a %
+            # of cod_amount) to what they actually handled.
+            consignment.cod_amount = collected
+            consignment.save(update_fields=['cod_amount'])
+            if collected > 0:
+                self._create_paid_return_income_journal(order, user, collected)
+            from api.services.courier_service import CourierService
+            CourierService()._post_delivery_expense_if_needed(consignment, user)
+        sync_commission(order, user)
+        return order
+
+    def _create_paid_return_income_journal(self, order: SalesOrder, user: User, amount: Decimal) -> None:
+        """Paid return: the customer refused the goods but paid the delivery
+        charge, which the courier collected for us."""
+        if JournalEntry.objects.filter(reference_type='PAID_RETURN', reference_id=order.id).exists():
+            return
+        entry = JournalEntry.objects.create(
+            entry_number=self._next_entry_number(), reference_type='PAID_RETURN',
+            reference_id=order.id,
+            description_bn=f'পেইড রিটার্ন — ডেলিভারি চার্জ আদায় — {order.order_number}',
+            description_en=f'Paid Return — delivery charge collected — {order.order_number}',
+            created_by=user, is_posted=True,
+        )
+        for code, debit, credit in (('1000', amount, Decimal('0')), ('4200', Decimal('0'), amount)):
+            acct = self._acct(code)
+            if acct:
+                JournalLine.objects.create(journal_entry=entry, account=acct, debit=debit, credit=credit)
+
     @transaction.atomic
     def partial_deliver(self, order: SalesOrder, user: User, returned_items: list,
                         note_bn: str = '', note_en: str = '') -> SalesOrder:
@@ -1760,6 +1831,7 @@ class OrderService:
             'RIDER_ASSIGNED': {'bn': 'রাইডার নির্ধারিত হয়েছে', 'en': 'Rider Assigned'},
             'ON_THE_WAY': {'bn': 'পথে আছে',               'en': 'Out for Delivery'},
             'DELIVERED':  {'bn': 'ডেলিভারি হয়েছে',        'en': 'Delivered'},
+            'RETURNING':  {'bn': 'ফেরত আসছে',             'en': 'Returning'},
             'RETURNED':   {'bn': 'ফেরত হয়েছে',            'en': 'Returned'},
             'EXCHANGED':  {'bn': 'বিনিময় হয়েছে',           'en': 'Exchanged'},
             'CANCELLED':  {'bn': 'বাতিল হয়েছে',           'en': 'Cancelled'},

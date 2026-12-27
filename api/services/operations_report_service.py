@@ -14,7 +14,7 @@ logger = logging.getLogger(__name__)
 
 # Orders in these statuses were never a real kept sale — same exclusion
 # convention AccountingService.get_native_sales_metrics already uses.
-_EXCLUDED_STATUSES = ('PENDING', 'CANCELLED', 'RETURNED')
+_EXCLUDED_STATUSES = ('PENDING', 'CANCELLED', 'RETURNING', 'RETURNED')
 
 
 class OperationsReportService:
@@ -177,7 +177,7 @@ class OperationsReportService:
         def bucket_stats(qs):
             total = qs.count()
             cancelled = qs.filter(status='CANCELLED').count()
-            returned = qs.filter(status__in=('RETURNED', 'PARTIALLY_DELIVERED')).count()
+            returned = qs.filter(status__in=('RETURNING', 'RETURNED', 'PARTIALLY_DELIVERED')).count()
             return {
                 'total_orders': total,
                 'cancelled': cancelled,

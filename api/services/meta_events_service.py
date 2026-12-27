@@ -147,7 +147,7 @@ def orders_by_ad(campaign_ids: list[str]) -> dict[str, dict]:
     if not ids:
         return {}
     rows = (SalesOrder.objects.filter(ad_campaign_id__in=ids)
-            .exclude(status__in=('CANCELLED', 'RETURNED'))
+            .exclude(status__in=('CANCELLED', 'RETURNING', 'RETURNED'))
             .values('ad_campaign_id').annotate(n=Count('id'), revenue=Sum('grand_total')))
     return {r['ad_campaign_id']: {'count': r['n'], 'revenue': r['revenue']} for r in rows}
 
@@ -216,7 +216,7 @@ def _sales_side(start: datetime, end: datetime) -> dict:
     from django.db.models import Count, Sum
 
     qs = (SalesOrder.objects.filter(source='WEBSITE', created_at__gte=start, created_at__lt=end)
-          .exclude(status__in=('CANCELLED', 'RETURNED')))
+          .exclude(status__in=('CANCELLED', 'RETURNING', 'RETURNED')))
     by_source = {r['ad_source'] or 'direct': {'count': r['n'], 'revenue': str(r['rev'] or 0)}
                  for r in qs.values('ad_source').annotate(n=Count('id'), rev=Sum('grand_total'))}
     campaigns = [

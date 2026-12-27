@@ -862,6 +862,10 @@ ORDER_STATUS = [
     ('ON_THE_WAY', 'পথে আছে'),
     ('DELIVERED',  'ডেলিভারি হয়েছে'),
     ('PARTIALLY_DELIVERED', 'আংশিক ডেলিভারি হয়েছে'),
+    # The courier couldn't deliver (customer refused, paid only the delivery
+    # charge, unreachable …) and is bringing the parcel back. Stock returns
+    # only at RETURNED, once the parcel is actually back with us.
+    ('RETURNING',  'ফেরত আসছে'),
     ('RETURNED',   'ফেরত'),
     ('EXCHANGED',  'বিনিময় হয়েছে'),
     ('CANCELLED',  'বাতিল'),
@@ -913,22 +917,26 @@ ALLOWED_TRANSITIONS = {
     # internal delivery (one admin action, no separate "picked up" click)
     # and couriers with no such granularity (Steadfast) still go straight
     # from ASSIGNED to ON_THE_WAY exactly as before.
-    'ASSIGNED':   ['PICKED', 'RIDER_ASSIGNED', 'ON_THE_WAY'],
-    'PICKED':     ['RIDER_ASSIGNED', 'ON_THE_WAY'],
+    'ASSIGNED':   ['PICKED', 'RIDER_ASSIGNED', 'ON_THE_WAY', 'RETURNING', 'RETURNED'],
+    'PICKED':     ['RIDER_ASSIGNED', 'ON_THE_WAY', 'RETURNING', 'RETURNED'],
     # A rider can be assigned either early (right after pickup, before
     # transit) or — as Pathao's real last-mile flow actually does — only
     # once the parcel is already ON_THE_WAY (main-haul transit finished,
     # a local rider now takes over for the final drop), so RIDER_ASSIGNED
     # has to be reachable from, and lead directly into delivery from,
     # either direction.
-    'RIDER_ASSIGNED': ['ON_THE_WAY', 'DELIVERED', 'PARTIALLY_DELIVERED'],
+    'RIDER_ASSIGNED': ['ON_THE_WAY', 'DELIVERED', 'PARTIALLY_DELIVERED', 'RETURNING', 'RETURNED'],
     # PARTIALLY_DELIVERED covers two real cases: the courier reports it
     # directly while still ON_THE_WAY, or (more common in practice) an order
     # already marked DELIVERED turns out on reconciliation to have had some
     # items rejected/returned — partial_deliver() (order_service.py) handles
     # both, reversing the already-posted payment/cashback/referral journals
     # in the second case rather than assuming a clean slate.
-    'ON_THE_WAY': ['RIDER_ASSIGNED', 'DELIVERED', 'PARTIALLY_DELIVERED'],
+    'ON_THE_WAY': ['RIDER_ASSIGNED', 'DELIVERED', 'PARTIALLY_DELIVERED', 'RETURNING', 'RETURNED'],
+    # Returned before delivery: on its way back (RETURNING) or back with us
+    # (RETURNED, via OrderService.receive_return). A courier can still
+    # deliver a parcel it had started returning (customer called back).
+    'RETURNING':  ['RETURNED', 'ON_THE_WAY', 'DELIVERED'],
     'DELIVERED':  ['RETURNED', 'PARTIALLY_DELIVERED', 'EXCHANGED'],
 }
 
@@ -1369,6 +1377,7 @@ class JournalEntry(models.Model):
         ('PARTNER_COMMISSION', 'API পার্টনার কমিশন'),
         ('PARTNER_PAYOUT',     'API পার্টনার কমিশন পরিশোধ'),
         ('ORDER_ADVANCE',      'অর্ডার অগ্রিম'),
+        ('PAID_RETURN',        'পেইড রিটার্ন'),
     ])
     # Generic reference to whatever this entry is about — order id, movement
     # id, payment id, etc. depending on reference_type. Not a real FK: the

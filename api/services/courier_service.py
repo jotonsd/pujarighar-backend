@@ -202,6 +202,8 @@ class CourierService:
     _STEADFAST_STATUS_ACTIONS = {
         'pending': 'PICK',
         'delivered': 'DELIVER',
+        # Steadfast's delivery cancelled: the parcel comes back to us.
+        'cancelled': 'RETURN_START',
     }
 
     # Pathao's webhook "event" values -> the same action vocabulary as above,
@@ -227,6 +229,11 @@ class CourierService:
         'order.assigned-for-delivery': 'RIDER_ASSIGN',
         'order.in-transit': 'DISPATCH',
         'order.delivered': 'DELIVER',
+        # Not delivered, on its way back to us (paid-return: the customer
+        # paid only the delivery charge). Stock/money wait for RETURN.
+        'order.paid-return': 'RETURN_START',
+        'order.return-id-created': 'RETURN_START',
+        'order.return-in-transit': 'RETURN_START',
         'order.returned': 'RETURN',
         'order.returned-to-merchant': 'RETURN',
     }
@@ -251,6 +258,9 @@ class CourierService:
         'order.assigned-for-delivery': 'RIDER_ASSIGN',
         'order.in-transit': 'DISPATCH',
         'order.delivered': 'DELIVER',
+        'order.paid-return': 'RETURN_START',
+        'order.returned-at-sorting': 'RETURN_START',
+        'order.returned-in-transit': 'RETURN_START',
         'order.returned': 'RETURN',
         'order.returned-to-merchant': 'RETURN',
     }
@@ -418,7 +428,7 @@ class CourierService:
                 if order.status == 'ASSIGNED':
                     order = order_svc.pick_up(order, user)
                 order_svc.dispatch(order, user)
-            elif action == 'DELIVER' and order.status in ('ASSIGNED', 'PICKED', 'RIDER_ASSIGNED', 'ON_THE_WAY'):
+            elif action == 'DELIVER' and order.status in ('ASSIGNED', 'PICKED', 'RIDER_ASSIGNED', 'ON_THE_WAY', 'RETURNING'):
                 if order.status == 'ASSIGNED':
                     order = order_svc.pick_up(order, user)
                 # PICKED can't go straight to DELIVERED — fill in the transit
@@ -434,6 +444,11 @@ class CourierService:
             elif action == 'RETURN' and order.status == 'DELIVERED':
                 returned = order_svc.return_order(order, user)
                 mail_service.send_order_returned(returned)
+            elif action == 'RETURN_START' and order.status in OrderService.UNDELIVERED_OUT_STATUSES:
+                order_svc.start_return(order, user, 'কুরিয়ার ফেরত পাঠাচ্ছে', 'Courier is returning the parcel')
+            elif action == 'RETURN' and order.status in OrderService.UNDELIVERED_OUT_STATUSES + ('RETURNING',):
+                # Never delivered, now back with us: stock in, courier fee booked.
+                order_svc.receive_return(order, user, 'কুরিয়ার পার্সেল ফেরত দিয়েছে', 'Courier returned the parcel')
         except Exception as e:
             logger.warning(f'Courier webhook: could not auto-apply {action} to order {order.order_number}: {e}')
 
@@ -536,6 +551,8 @@ class CourierService:
         if 'delivery_fee' in payload:
             consignment.delivery_charge = Decimal(str(payload.get('delivery_fee') or 0))
         consignment.raw_response = {**consignment.raw_response, 'last_webhook': payload}
+        if event == 'order.paid-return':
+            consignment.raw_response['paid_return_collected'] = str(payload.get('collected_amount') or 0)
         consignment.save()
 
         extra_note = self._pathao_extra_note(payload)
@@ -612,6 +629,8 @@ class CourierService:
         if 'delivery_fee' in payload:
             consignment.delivery_charge = Decimal(str(payload.get('delivery_fee') or 0))
         consignment.raw_response = {**consignment.raw_response, 'last_webhook': payload}
+        if event == 'order.paid-return':
+            consignment.raw_response['paid_return_collected'] = str(payload.get('collected_amount') or 0)
         consignment.save()
 
         extra_note = self._carrybee_extra_note(payload)

@@ -89,7 +89,7 @@ class OrderStatusLogSerializer(serializers.ModelSerializer):
             'PACKED': 'প্যাক হয়েছে', 'ASSIGNED': 'এসাইন্ড',
             'PICKED': 'পিকড', 'ON_THE_WAY': 'পথে আছে', 'DELIVERED': 'ডেলিভারড',
             'PARTIALLY_DELIVERED': 'আংশিক ডেলিভারি হয়েছে',
-            'RETURNED': 'ফেরত', 'CANCELLED': 'বাতিল',
+            'RETURNING': 'ফেরত আসছে', 'RETURNED': 'ফেরত', 'CANCELLED': 'বাতিল',
             'RIDER_ASSIGNED': 'রাইডার নির্ধারিত হয়েছে',
         }
         if obj.to_status == 'ASSIGNED':
@@ -104,7 +104,7 @@ class OrderStatusLogSerializer(serializers.ModelSerializer):
             'PACKED': 'Packed', 'ASSIGNED': 'Assigned',
             'PICKED': 'Picked', 'ON_THE_WAY': 'Transit', 'DELIVERED': 'Delivered',
             'PARTIALLY_DELIVERED': 'Partially Delivered',
-            'RETURNED': 'Returned', 'CANCELLED': 'Cancelled',
+            'RETURNING': 'Returning', 'RETURNED': 'Returned', 'CANCELLED': 'Cancelled',
             'RIDER_ASSIGNED': 'Rider Assigned',
         }
         if obj.to_status == 'ASSIGNED':
@@ -330,14 +330,14 @@ STATUS_LABELS_BN = {
     'ASSIGNED':'এসাইন্ড', 'PICKED':'পিকড',
     'RIDER_ASSIGNED':'রাইডার নির্ধারিত', 'ON_THE_WAY':'পথে আছে',
     'DELIVERED':'ডেলিভারড', 'PARTIALLY_DELIVERED':'আংশিক ডেলিভারি হয়েছে',
-    'RETURNED':'ফেরত', 'EXCHANGED':'বিনিময় হয়েছে', 'CANCELLED':'বাতিল',
+    'RETURNING':'ফেরত আসছে', 'RETURNED':'ফেরত', 'EXCHANGED':'বিনিময় হয়েছে', 'CANCELLED':'বাতিল',
 }
 STATUS_LABELS_EN = {
     'PENDING':'Pending', 'CONFIRMED':'Confirmed', 'PACKED':'Packed',
     'ASSIGNED':'Assigned', 'PICKED':'Picked',
     'RIDER_ASSIGNED':'Rider Assigned', 'ON_THE_WAY':'Transit',
     'DELIVERED':'Delivered', 'PARTIALLY_DELIVERED':'Partially Delivered',
-    'RETURNED':'Returned', 'EXCHANGED':'Exchanged', 'CANCELLED':'Cancelled',
+    'RETURNING':'Returning', 'RETURNED':'Returned', 'EXCHANGED':'Exchanged', 'CANCELLED':'Cancelled',
 }
 
 

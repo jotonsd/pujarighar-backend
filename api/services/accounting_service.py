@@ -301,7 +301,7 @@ class AccountingService:
         # (revenue was reversed for both). EXCHANGED stays included: the
         # customer kept equivalent value, just swapped for a different
         # product, so it's still a real sale, not a refund.
-        qs = SalesOrder.objects.exclude(status__in=('PENDING', 'CANCELLED', 'RETURNED'))
+        qs = SalesOrder.objects.exclude(status__in=('PENDING', 'CANCELLED', 'RETURNING', 'RETURNED'))
         if from_date:
             qs = qs.filter(created_at__gte=local_day_start(from_date))
         if to_date:
@@ -347,7 +347,7 @@ class AccountingService:
 
         # "Purchases" = a real, kept sale — same exclusion convention as
         # get_sales_summary above (excludes PENDING/CANCELLED/RETURNED).
-        sales_qs = SalesOrder.objects.exclude(status__in=('PENDING', 'CANCELLED', 'RETURNED'))
+        sales_qs = SalesOrder.objects.exclude(status__in=('PENDING', 'CANCELLED', 'RETURNING', 'RETURNED'))
         if date_from:
             sales_qs = sales_qs.filter(created_at__gte=date_from)
         if date_to:
@@ -482,7 +482,7 @@ class AccountingService:
         # Previously unfiltered/all-time, which made "৫৩ ডেলিভারি হয়েছে"
         # mean nothing in relation to whatever period was actually selected
         # on the rest of the page.
-        statuses = ['PENDING', 'CONFIRMED', 'PACKED', 'ASSIGNED', 'PICKED', 'RIDER_ASSIGNED', 'ON_THE_WAY', 'DELIVERED', 'PARTIALLY_DELIVERED', 'EXCHANGED', 'RETURNED', 'CANCELLED']
+        statuses = ['PENDING', 'CONFIRMED', 'PACKED', 'ASSIGNED', 'PICKED', 'RIDER_ASSIGNED', 'ON_THE_WAY', 'DELIVERED', 'PARTIALLY_DELIVERED', 'EXCHANGED', 'RETURNING', 'RETURNED', 'CANCELLED']
         status_breakdown = [
             {
                 'status': s,
@@ -704,7 +704,7 @@ class AccountingService:
         # included: the customer kept equivalent value, just swapped for a
         # different product. Same exclusion list as get_sales_summary
         # (Sales Report), so the two stay reconcilable with each other.
-        sales_status_exclude = ('PENDING', 'CANCELLED', 'RETURNED')
+        sales_status_exclude = ('PENDING', 'CANCELLED', 'RETURNING', 'RETURNED')
         week_orders_qs = SalesOrder.objects.filter(
             created_at__gte=local_day_start(week_start), created_at__lt=local_day_end_exclusive(today),
         ).exclude(status__in=sales_status_exclude)

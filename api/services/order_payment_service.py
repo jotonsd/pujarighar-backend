@@ -26,7 +26,7 @@ logger = logging.getLogger(__name__)
 
 CASH = '1000'
 ADVANCE = '2150'
-_CLOSED = ('CANCELLED', 'RETURNED', 'EXCHANGED')
+_CLOSED = ('CANCELLED', 'RETURNING', 'RETURNED', 'EXCHANGED')
 
 
 def _err(bn: str, en: str):
