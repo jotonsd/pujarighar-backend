@@ -77,6 +77,7 @@ class CourierConsignmentSerializer(serializers.ModelSerializer):
     provider_name = serializers.CharField(source='provider.name', read_only=True)
     events = CourierTrackingEventSerializer(many=True, read_only=True)
     tracking_url = serializers.SerializerMethodField()
+    rider = serializers.SerializerMethodField()
 
     class Meta:
         model = CourierConsignment
@@ -84,11 +85,16 @@ class CourierConsignmentSerializer(serializers.ModelSerializer):
             'id', 'order_id', 'order_number', 'provider', 'provider_code', 'provider_name',
             'consignment_id', 'tracking_code', 'status', 'cod_amount', 'delivery_charge', 'weight',
             'tracking_message', 'tracking_url', 'created_at', 'updated_at', 'events',
-            'cod_update_amount', 'cod_update_since',
+            'cod_update_amount', 'cod_update_since', 'rider',
         ]
 
     def get_tracking_url(self, obj):
         return build_courier_tracking_url(obj)
+
+    def get_rider(self, obj):
+        """Courier's last-mile rider ({name, phone}) from the webhook, or None."""
+        from api.services.courier_service import courier_rider
+        return courier_rider(obj)
 
 
 class CourierReturnRequestSerializer(serializers.ModelSerializer):

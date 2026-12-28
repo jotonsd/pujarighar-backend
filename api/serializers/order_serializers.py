@@ -457,6 +457,7 @@ class OrderTrackingSerializer(serializers.ModelSerializer):
     delivery_info           = serializers.SerializerMethodField()
     courier_tracking_url    = serializers.SerializerMethodField()
     is_courier              = serializers.SerializerMethodField()
+    courier_rider           = serializers.SerializerMethodField()
     # Publicly reachable with no login (by order id, or by order number +
     # phone) — mask the customer's PII before it ever leaves the server,
     # rather than just hiding it in the UI while still shipping it over
@@ -475,9 +476,17 @@ class OrderTrackingSerializer(serializers.ModelSerializer):
             'shipping_name_bn', 'shipping_name_en', 'shipping_phone',
             'shipping_address_bn', 'shipping_district', 'shipping_thana',
             'grand_total', 'created_at',
-            'delivery_info', 'courier_tracking_url', 'is_courier',
+            'delivery_info', 'courier_tracking_url', 'is_courier', 'courier_rider',
             'timeline', 'exchanged_to',
         ]
+
+    def get_courier_rider(self, obj):
+        # The courier's rider, so the customer can call them — only while the
+        # parcel is on its way to them (not once delivered/returned).
+        if obj.status not in ('RIDER_ASSIGNED', 'ON_THE_WAY'):
+            return None
+        from api.services.courier_service import courier_rider
+        return courier_rider(getattr(obj, 'courier_consignment', None))
 
     def get_exchanged_to(self, obj):
         # Public-safe — same sensitivity as order_number/id already exposed

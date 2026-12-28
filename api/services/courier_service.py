@@ -1,4 +1,5 @@
 import logging
+import re
 from decimal import Decimal
 
 from django.db import transaction
@@ -18,6 +19,25 @@ from api.services.telegram_service import send_courier_telegram_message
 from api.utils.journal_number import next_entry_number
 
 logger = logging.getLogger(__name__)
+
+
+_RIDER_NOTE = re.compile(r'Agent Name:\s*([^,]+?)\s*(?:,|$).*?Agent Phone:\s*([+\d\- ]+)', re.I)
+
+
+def courier_rider(consignment) -> dict | None:
+    """The courier's last-mile rider {name, phone}: saved from the webhook, or
+    (for events from before it was saved) read back out of the event log's
+    "Agent Name: …, Agent Phone: …" note."""
+    if not consignment:
+        return None
+    saved = (consignment.raw_response or {}).get('rider')
+    if saved:
+        return saved
+    for ev in consignment.events.all():  # newest first
+        m = _RIDER_NOTE.search(ev.message or '')
+        if m:
+            return {'name': m.group(1).strip(), 'phone': m.group(2).strip()}
+    return None
 
 
 class CourierService:
@@ -316,6 +336,21 @@ class CourierService:
         'delivery_fee', 'reason', 'updated_at', 'timestamp', 'store_id',
     }
 
+    @staticmethod
+    def _extract_rider(payload: dict) -> dict | None:
+        """The last-mile rider Pathao/Carrybee name on assigned-for-delivery
+        (agent_name/agent_phone; also accepts rider_* spellings). Kept on the
+        consignment so the tracking page can show who is bringing it."""
+        def pick(*keys):
+            for k in keys:
+                v = payload.get(k)
+                if v not in (None, ''):
+                    return str(v).strip()[:100]
+            return ''
+        name = pick('agent_name', 'rider_name', 'delivery_agent_name', 'delivery_man_name')
+        phone = pick('agent_phone', 'rider_phone', 'delivery_agent_phone', 'delivery_man_phone')
+        return {'name': name, 'phone': phone} if (name or phone) else None
+
     def _pathao_extra_note(self, payload: dict) -> str:
         extra = {
             k: v for k, v in payload.items()
@@ -553,6 +588,9 @@ class CourierService:
         consignment.raw_response = {**consignment.raw_response, 'last_webhook': payload}
         if event == 'order.paid-return':
             consignment.raw_response['paid_return_collected'] = str(payload.get('collected_amount') or 0)
+        rider = self._extract_rider(payload)
+        if rider:
+            consignment.raw_response['rider'] = rider
         consignment.save()
 
         extra_note = self._pathao_extra_note(payload)
@@ -631,6 +669,9 @@ class CourierService:
         consignment.raw_response = {**consignment.raw_response, 'last_webhook': payload}
         if event == 'order.paid-return':
             consignment.raw_response['paid_return_collected'] = str(payload.get('collected_amount') or 0)
+        rider = self._extract_rider(payload)
+        if rider:
+            consignment.raw_response['rider'] = rider
         consignment.save()
 
         extra_note = self._carrybee_extra_note(payload)
