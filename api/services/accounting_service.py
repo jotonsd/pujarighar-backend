@@ -405,11 +405,13 @@ class AccountingService:
     def get_dashboard_summary(self, period_from: date = None, period_to: date = None) -> dict:
         today = to_local(timezone.now()).date()
 
-        # Build full 12-month spine for current (local) year
-        current_year = today.year
-        all_months = [date(current_year, m, 1) for m in range(1, 13)]
-        year_start = local_day_start(date(current_year, 1, 1))
-        year_end   = local_day_end_exclusive(date(current_year, 12, 31))
+        # Rolling 12-month spine: the 11 months before this one + this month.
+        def _month_back(n: int) -> date:
+            y, m = divmod(today.year * 12 + today.month - 1 - n, 12)
+            return date(y, m + 1, 1)
+        all_months = [_month_back(n) for n in range(11, -1, -1)]
+        year_start = local_day_start(all_months[0])
+        year_end   = local_day_end_exclusive(today)
 
         # Monthly revenue from every REVENUE-type account (current year) — not
         # just Sales Revenue (4000): Delivery Income (4200) and Other Income
