@@ -93,6 +93,12 @@ def _loop() -> None:
             ads_run_soon()
         except Exception as e:
             logger.warning(f'Ad watch dispatch failed: {e}')
+        try:
+            # Weekly Market Demand refresh (only after a first manual run).
+            from api.services.market_demand_service import run_soon as demand_run_soon
+            demand_run_soon()
+        except Exception as e:
+            logger.warning(f'Market demand dispatch failed: {e}')
         finally:
             connection.close()
         time.sleep(60 - (time.time() % 60) + 1)  # just after each minute boundary

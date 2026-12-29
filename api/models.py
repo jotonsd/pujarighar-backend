@@ -2792,6 +2792,9 @@ class AdFestival(BaseModel):
     name_en = models.CharField(max_length=120, blank=True, default='')
     date    = models.DateField(db_index=True)
     note    = models.CharField(max_length=300, blank=True, default='')
+    # Which festival this is (DURGA, KALI, …) — the Market Demand analyzer
+    # matches it to keywords' festival_kinds for the season score. Blank = other.
+    kind    = models.CharField(max_length=20, blank=True, default='', db_index=True)
 
     class Meta:
         ordering = ['date']
@@ -2862,3 +2865,76 @@ class AdAdvice(BaseModel):
     class Meta:
         ordering = ['-created_at']
 
+
+
+# ─── Market Demand analyzer (admin research, Bangladesh-wide) ────────────────
+
+class MarketKeyword(BaseModel):
+    """One Hindu religious product the Market Demand analyzer checks across
+    Bangladesh (api/services/market_demand_service.py). The raw signals from
+    each source are stored here; the scores are worked out when read, so a
+    change to the offline mark or the festival dates shows at once."""
+    OFFLINE_CHOICES = [('', 'Not marked'), ('EASY', 'Easy to find'), ('RARE', 'Rare'), ('NONE', 'Not available')]
+
+    name_bn   = models.CharField(max_length=150)
+    name_en   = models.CharField(max_length=150, blank=True, default='')
+    category  = models.CharField(max_length=30, default='OTHER', db_index=True)
+    # What is searched — blank falls back to the name.
+    search_bn = models.CharField(max_length=150, blank=True, default='')
+    search_en = models.CharField(max_length=150, blank=True, default='')
+    festival_kinds = models.JSONField(default=list, blank=True)   # ["DURGA", "KALI"]
+    offline_availability = models.CharField(max_length=4, choices=OFFLINE_CHOICES, blank=True, default='')
+    is_active = models.BooleanField(default=True)
+
+    # Google Trends (Bangladesh, last 12 months), relative to the anchor term.
+    trends_ratio    = models.FloatField(null=True, blank=True)
+    trends_months   = models.JSONField(default=list, blank=True)   # [{"month": "2026-01", "value": 12.5}, …]
+    trends_regions  = models.JSONField(default=list, blank=True)   # [{"name": "Dhaka Division", "value": 100}, …]
+    trends_at       = models.DateTimeField(null=True, blank=True)
+    # Google + YouTube autocomplete suggestions.
+    related_queries = models.JSONField(default=list, blank=True)
+    suggest_at      = models.DateTimeField(null=True, blank=True)
+    # Google Ads Keyword Planner export, uploaded by the admin.
+    planner_label   = models.CharField(max_length=40, blank=True, default='')
+    planner_min     = models.PositiveIntegerField(null=True, blank=True)
+    planner_max     = models.PositiveIntegerField(null=True, blank=True)
+    planner_at      = models.DateTimeField(null=True, blank=True)
+    # Daraz search (online supply).
+    daraz_listings  = models.PositiveIntegerField(null=True, blank=True)   # estimated matching listings
+    daraz_checked   = models.PositiveSmallIntegerField(null=True, blank=True)  # first-page items looked at
+    daraz_matched   = models.PositiveSmallIntegerField(null=True, blank=True)  # of those, matching ones
+    daraz_sellers   = models.PositiveSmallIntegerField(null=True, blank=True)
+    daraz_in_stock  = models.PositiveSmallIntegerField(null=True, blank=True)
+    daraz_reviews   = models.PositiveIntegerField(null=True, blank=True)
+    daraz_price_min = models.DecimalField(max_digits=12, decimal_places=2, null=True, blank=True)
+    daraz_price_max = models.DecimalField(max_digits=12, decimal_places=2, null=True, blank=True)
+    daraz_top       = models.JSONField(default=list, blank=True)   # [{"name", "price", "reviews", "seller", "url"}]
+    daraz_at        = models.DateTimeField(null=True, blank=True)
+    # Last failure per source, e.g. {"trends": "Google blocked the request"}.
+    source_errors   = models.JSONField(default=dict, blank=True)
+
+    class Meta:
+        ordering = ['category', 'name_bn']
+
+    def __str__(self):
+        return self.name_bn
+
+
+class MarketDemandRun(BaseModel):
+    """One background analysis run over all active keywords."""
+    STATUS_RUNNING, STATUS_DONE, STATUS_FAILED = 'RUNNING', 'DONE', 'FAILED'
+    STATUS_CHOICES = [(x, x) for x in (STATUS_RUNNING, STATUS_DONE, STATUS_FAILED)]
+
+    status      = models.CharField(max_length=10, choices=STATUS_CHOICES, default=STATUS_RUNNING)
+    step        = models.CharField(max_length=20, blank=True, default='')   # TRENDS, SUGGEST, DARAZ
+    done        = models.PositiveIntegerField(default=0)
+    total       = models.PositiveIntegerField(default=0)
+    detail      = models.CharField(max_length=300, blank=True, default='')
+    error       = models.TextField(blank=True, default='')
+    warnings    = models.JSONField(default=list, blank=True)
+    is_auto     = models.BooleanField(default=False)
+    finished_at = models.DateTimeField(null=True, blank=True)
+    started_by  = models.ForeignKey(User, null=True, blank=True, on_delete=models.SET_NULL, related_name='+')
+
+    class Meta:
+        ordering = ['-created_at']

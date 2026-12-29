@@ -153,3 +153,8 @@ from .ad_tools_views import (
     product_ad_text, product_ad_create, ad_preview, ad_advice, ad_advice_apply,
     custom_ad_media, custom_ad_video, custom_ad_text, custom_ad_create,
 )
+
+from .market_demand_views import (
+    market_demand, market_demand_run, market_demand_offline, market_demand_planner,
+    market_keywords, market_keyword_detail, market_festivals, market_festival_detail,
+)

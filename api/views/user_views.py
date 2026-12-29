@@ -48,6 +48,11 @@ def _nav_registry() -> list:
         group('layout-dashboard', 'ড্যাশবোর্ড', 'Dashboard', [
             item('/admin/dashboard',  'bar-chart',   'ওভারভিউ',              'Overview', 'dashboard_overview'),
             item('/admin/analytics',  'trending-up', 'অ্যানালিটিক্স ও এসইও', 'Analytics & SEO', 'analytics'),
+            group('activity', 'বাজার চাহিদা', 'Market Demand', [
+                item('/admin/market-demand',           'target',    'চাহিদা বিশ্লেষণ',  'Demand Analyzer',   'market_demand'),
+                item('/admin/market-demand/keywords',  'list-tree', 'কীওয়ার্ড তালিকা', 'Keyword List',      'market_keywords'),
+                item('/admin/market-demand/festivals', 'calendar',  'উৎসব ক্যালেন্ডার', 'Festival Calendar', 'market_festivals'),
+            ]),
             item('/admin/marketing/social-posts', 'share-2', 'সোশ্যাল পোস্ট', 'Social Post', 'social_posts'),
             item('/admin/courier',    'truck',       'কুরিয়ার',              'Courier', 'courier'),
             item('/admin/sms',        'message-square', 'এসএমএস',           'SMS', 'sms'),
