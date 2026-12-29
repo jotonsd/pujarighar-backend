@@ -79,7 +79,7 @@ def festivals(request):
         f = AdFestival.objects.create(**fields)
         return ApiResponse(message='Saved', data=_festival(f), status_code=201)
     since = timezone.localdate() - timedelta(days=30)
-    fests = AdFestival.objects.filter(date__gte=since)
+    fests = AdFestival.objects.filter(date__gte=since, is_dismissed=False)
     boosts = ScheduledBoost.objects.select_related('post').filter(
         start_at__gte=timezone.now() - timedelta(days=30)).exclude(status=ScheduledBoost.STATUS_CANCELLED)
     return ApiResponse(message='OK', data={

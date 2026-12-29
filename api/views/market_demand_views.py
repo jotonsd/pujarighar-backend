@@ -28,7 +28,7 @@ def _run(job: MarketDemandRun | None) -> dict | None:
     return {
         'id': str(job.id), 'status': job.status, 'step': job.step,
         'step_label_bn': label[0], 'step_label_en': label[1],
-        'done': job.done, 'total': job.total, 'error': job.error, 'warnings': job.warnings,
+        'done': job.done, 'total': job.total, 'detail': job.detail, 'error': job.error, 'warnings': job.warnings,
         'is_auto': job.is_auto, 'created_at': job.created_at.isoformat(),
         'finished_at': job.finished_at.isoformat() if job.finished_at else None,
     }
@@ -47,6 +47,7 @@ def _meta() -> dict:
 @permission_classes([IsAuthenticated, has_permission('market_demand', 'view')])
 def market_demand(request):
     svc.fail_stuck()
+    svc.ensure_festivals()
     rows = svc.score_rows(list(MarketKeyword.objects.filter(is_active=True)))
     last_done = MarketDemandRun.objects.filter(status=MarketDemandRun.STATUS_DONE).first()
     return ApiResponse(message='OK', data={
@@ -67,8 +68,6 @@ def market_demand_run(request):
         return ApiResponse(message='OK', data=_run(MarketDemandRun.objects.first()))
     if not _allowed(request, 'market_demand', 'edit'):
         return _error('You do not have permission to run the analysis', 403, 'Forbidden')
-    if not MarketKeyword.objects.filter(is_active=True).exists():
-        return _error('কীওয়ার্ড তালিকায় কিছু নেই')
     job = svc.start(user=request.user)
     if not job:
         return _error('একটি বিশ্লেষণ এখন চলছে — শেষ হওয়া পর্যন্ত অপেক্ষা করুন', 409)
@@ -114,7 +113,7 @@ def _keyword(k: MarketKeyword) -> dict:
     return {
         'id': str(k.id), 'name_bn': k.name_bn, 'name_en': k.name_en, 'category': k.category,
         'search_bn': k.search_bn, 'search_en': k.search_en, 'festival_kinds': k.festival_kinds,
-        'is_active': k.is_active, 'trends_query': svc.trends_query(k),
+        'is_active': k.is_active, 'trends_query': svc.trends_query(k), 'source': k.source,
         'analyzed': bool(k.trends_at or k.suggest_at or k.daraz_at),
     }
 
@@ -155,7 +154,7 @@ def market_keywords(request):
             return _error(err)
         if MarketKeyword.objects.filter(name_bn__iexact=fields['name_bn']).exists():
             return _error('এই নামে কীওয়ার্ড আগেই আছে')
-        k = MarketKeyword.objects.create(**fields)
+        k = MarketKeyword.objects.create(**fields, source='MANUAL')
         return ApiResponse(message='Saved', data=_keyword(k), status_code=201)
     return ApiResponse(message='OK', data={
         'keywords': [_keyword(k) for k in MarketKeyword.objects.all()], **_meta()})
@@ -186,7 +185,7 @@ def market_keyword_detail(request, pk):
 
 def _festival(f: AdFestival) -> dict:
     return {'id': str(f.id), 'name_bn': f.name_bn, 'name_en': f.name_en,
-            'date': f.date.isoformat(), 'note': f.note, 'kind': f.kind}
+            'date': f.date.isoformat(), 'note': f.note, 'kind': f.kind, 'is_auto': f.is_auto}
 
 
 def _festival_fields(d) -> tuple[dict | None, str]:
@@ -215,25 +214,55 @@ def market_festivals(request):
             return _error(err)
         f = AdFestival.objects.create(**fields)
         return ApiResponse(message='Saved', data=_festival(f), status_code=201)
+    svc.ensure_festivals()
     return ApiResponse(message='OK', data={
-        'festivals': [_festival(f) for f in AdFestival.objects.all()], **_meta()})
+        'festivals': [_festival(f) for f in AdFestival.objects.filter(is_dismissed=False)], **_meta()})
 
 
 @api_view(['PATCH', 'DELETE'])
 @permission_classes([IsAuthenticated, has_permission('market_festivals', 'edit')])
 def market_festival_detail(request, pk):
-    f = AdFestival.objects.filter(pk=pk).first()
+    f = AdFestival.objects.filter(pk=pk, is_dismissed=False).first()
     if not f:
         return _error('Festival not found', 404, 'Not found')
     if request.method == 'DELETE':
         if f.boosts.filter(status=ScheduledBoost.STATUS_PENDING).exists():
             return _error('এই উৎসবে Ads Center-এ বুস্ট পরিকল্পনা আছে — আগে সেটি বাতিল করুন')
-        f.delete()
+        if f.is_auto:
+            # Hidden, not deleted, so the yearly fill doesn't add it again.
+            f.is_dismissed = True
+            f.save(update_fields=['is_dismissed', 'updated_at'])
+        else:
+            f.delete()
         return ApiResponse(message='Deleted')
     fields, err = _festival_fields({**_festival(f), **request.data})
     if err:
         return _error(err)
+    if fields['date'] != f.date or fields['kind'] != f.kind:
+        f.is_auto = False   # the admin corrected it — it's theirs now
     for k, v in fields.items():
         setattr(f, k, v)
     f.save()
     return ApiResponse(message='Saved', data=_festival(f))
+
+
+@api_view(['GET', 'POST'])
+@permission_classes([IsAuthenticated, has_permission('market_festivals', 'view')])
+def market_festivals_ai(request):
+    """POST {year}: Gemini + Google Search fills that year's festivals. GET ?year=: progress/result."""
+    from django.utils import timezone
+    src = request.data if request.method == 'POST' else request.query_params
+    try:
+        year = int(src.get('year') or timezone.localdate().year)
+    except (TypeError, ValueError):
+        return _error('Invalid year')
+    this_year = timezone.localdate().year
+    if not this_year - 1 <= year <= this_year + 2:
+        return _error(f'{this_year - 1}–{this_year + 2} সালের মধ্যে একটি বছর দিন')
+    if request.method == 'GET':
+        return ApiResponse(message='OK', data=svc.ai_festivals_status(year))
+    if not (_allowed(request, 'market_festivals', 'create') and _allowed(request, 'market_festivals', 'edit')):
+        return _error('You do not have permission to change the festival calendar', 403, 'Forbidden')
+    if not svc.start_ai_festivals(year):
+        return _error('এই বছরের ক্যালেন্ডার এখন তৈরি হচ্ছে — একটু অপেক্ষা করুন', 409)
+    return ApiResponse(message='Started', data={'status': 'RUNNING', 'year': year}, status_code=201)

@@ -2795,6 +2795,11 @@ class AdFestival(BaseModel):
     # Which festival this is (DURGA, KALI, …) — the Market Demand analyzer
     # matches it to keywords' festival_kinds for the season score. Blank = other.
     kind    = models.CharField(max_length=20, blank=True, default='', db_index=True)
+    # Worked out by api/services/hindu_calendar.py (not typed in). Editing the
+    # date makes it a manual row; deleting an auto row only hides it, so the
+    # yearly fill doesn't bring it back.
+    is_auto      = models.BooleanField(default=False)
+    is_dismissed = models.BooleanField(default=False, db_index=True)
 
     class Meta:
         ordering = ['date']
@@ -2885,6 +2890,15 @@ class MarketKeyword(BaseModel):
     festival_kinds = models.JSONField(default=list, blank=True)   # ["DURGA", "KALI"]
     offline_availability = models.CharField(max_length=4, choices=OFFLINE_CHOICES, blank=True, default='')
     is_active = models.BooleanField(default=True)
+    # Where it came from: GOOGLE (found in real Google/YouTube searches by the
+    # discovery step), PLANNER (Keyword Planner file), STARTER (first seed
+    # list) or MANUAL (typed in on the Keyword List page).
+    SOURCE_CHOICES = [('GOOGLE', 'Google searches'), ('PLANNER', 'Keyword Planner'),
+                      ('STARTER', 'Starter list'), ('MANUAL', 'Added by hand')]
+    source    = models.CharField(max_length=10, choices=SOURCE_CHOICES, default='MANUAL', db_index=True)
+    # Discovery evidence: {"hits": 7, "buy_intent": true, "trends_top": 85,
+    # "rising": "+250%", "examples": ["শাঁখা পলা দাম", …], "seen_at": "…"}
+    discovery = models.JSONField(default=dict, blank=True)
 
     # Google Trends (Bangladesh, last 12 months), relative to the anchor term.
     trends_ratio    = models.FloatField(null=True, blank=True)

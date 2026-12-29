@@ -341,6 +341,7 @@ urlpatterns = [
     path('market-demand/keywords/',                views.market_keywords, name='market-keywords'),
     path('market-demand/keywords/<uuid:pk>/',      views.market_keyword_detail, name='market-keyword-detail'),
     path('market-demand/festivals/',               views.market_festivals, name='market-festivals'),
+    path('market-demand/festivals/ai/',            views.market_festivals_ai, name='market-festivals-ai'),
     path('market-demand/festivals/<uuid:pk>/',     views.market_festival_detail, name='market-festival-detail'),
     path('social-ads/festivals/<uuid:pk>/',       views.festival_detail, name='ad-festival-detail'),
     path('social-ads/planned/',                   views.plan_boost, name='ad-plan-boost'),
