@@ -91,6 +91,10 @@ STEP_LABELS = {
 }
 
 
+class RunStopped(Exception):
+    """The admin pressed Stop — the run's row is no longer RUNNING."""
+
+
 class SourceBlocked(Exception):
     """The source refused us (rate limit / captcha) — stop asking it this run."""
 
@@ -598,6 +602,7 @@ def _discover(run: MarketDemandRun) -> list[str]:
             except (ValueError, requests.RequestException):
                 pass
             if i % 10 == 0:
+                _check_stop(run)
                 MarketDemandRun.objects.filter(pk=run.pk).update(detail=f'{len(found)}', updated_at=timezone.now())
             _sleep(0.5, 1.1)
     except SourceBlocked as e:
@@ -757,9 +762,17 @@ def import_planner(raw: bytes, add_new: bool = False) -> dict:
 
 # ─── Run lifecycle ───────────────────────────────────────────────────────────
 
+def _check_stop(run: MarketDemandRun) -> None:
+    if not MarketDemandRun.objects.filter(pk=run.pk, status=MarketDemandRun.STATUS_RUNNING).exists():
+        raise RunStopped()
+
+
 def _progress(run: MarketDemandRun, n: int) -> None:
     run.done += n
-    MarketDemandRun.objects.filter(pk=run.pk).update(done=run.done, updated_at=timezone.now())
+    updated = MarketDemandRun.objects.filter(pk=run.pk, status=MarketDemandRun.STATUS_RUNNING).update(
+        done=run.done, updated_at=timezone.now())
+    if not updated:
+        raise RunStopped()
 
 
 def _source_error(k: MarketKeyword, source: str, msg: str) -> None:
@@ -768,6 +781,7 @@ def _source_error(k: MarketKeyword, source: str, msg: str) -> None:
 
 
 def _set_step(run: MarketDemandRun, step: str) -> None:
+    _check_stop(run)
     run.step = step
     MarketDemandRun.objects.filter(pk=run.pk).update(step=step, updated_at=timezone.now())
 
@@ -797,6 +811,8 @@ def run(pk) -> None:
                 warnings.append(str(e))
                 # Count the skipped work so the bar still reaches the end.
                 _progress(job, len(keywords) - (job.done - before))
+    except RunStopped:
+        return   # stop() already wrote the row; what was saved so far stays
     except Exception as e:  # noqa: BLE001
         logger.error(f'Market demand run {pk} failed: {e}', exc_info=True)
         error = 'বিশ্লেষণ মাঝপথে থেমে গেছে — আবার চালান'
@@ -815,6 +831,19 @@ def fail_stuck() -> None:
         status=MarketDemandRun.STATUS_RUNNING, updated_at__lt=timezone.now() - timedelta(minutes=20),
     ).update(status=MarketDemandRun.STATUS_FAILED, finished_at=timezone.now(),
              error='মাঝপথে থেমে গেছে (সার্ভার রিস্টার্ট) — আবার চালান')
+
+
+def stop() -> MarketDemandRun | None:
+    """Stops the running analysis (or clears one left by a server restart).
+    The thread notices at its next step and quits; data saved so far stays."""
+    job = MarketDemandRun.objects.filter(status=MarketDemandRun.STATUS_RUNNING).first()
+    if not job:
+        return None
+    MarketDemandRun.objects.filter(pk=job.pk).update(
+        status=MarketDemandRun.STATUS_FAILED, step='', detail='', finished_at=timezone.now(),
+        error='বন্ধ করা হয়েছে — এ পর্যন্ত যা পাওয়া গেছে তা রাখা হয়েছে', updated_at=timezone.now())
+    job.refresh_from_db()
+    return job
 
 
 _start_lock = threading.Lock()

@@ -336,6 +336,7 @@ urlpatterns = [
     path('social-ads/festivals/',                 views.festivals, name='ad-festivals'),
     path('market-demand/',                         views.market_demand, name='market-demand'),
     path('market-demand/run/',                     views.market_demand_run, name='market-demand-run'),
+    path('market-demand/run/stop/',                views.market_demand_stop, name='market-demand-stop'),
     path('market-demand/planner/',                 views.market_demand_planner, name='market-demand-planner'),
     path('market-demand/<uuid:pk>/offline/',       views.market_demand_offline, name='market-demand-offline'),
     path('market-demand/keywords/',                views.market_keywords, name='market-keywords'),

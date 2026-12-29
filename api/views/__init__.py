@@ -157,5 +157,5 @@ from .ad_tools_views import (
 from .market_demand_views import (
     market_demand, market_demand_run, market_demand_offline, market_demand_planner,
     market_keywords, market_keyword_detail, market_festivals, market_festival_detail,
-    market_festivals_ai,
+    market_festivals_ai, market_demand_stop,
 )

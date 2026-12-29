@@ -266,3 +266,12 @@ def market_festivals_ai(request):
     if not svc.start_ai_festivals(year):
         return _error('এই বছরের ক্যালেন্ডার এখন তৈরি হচ্ছে — একটু অপেক্ষা করুন', 409)
     return ApiResponse(message='Started', data={'status': 'RUNNING', 'year': year}, status_code=201)
+
+
+@api_view(['POST'])
+@permission_classes([IsAuthenticated, has_permission('market_demand', 'edit')])
+def market_demand_stop(request):
+    job = svc.stop()
+    if not job:
+        return _error('কোনো বিশ্লেষণ চলছে না', 409)
+    return ApiResponse(message='Stopped', data=_run(job))
