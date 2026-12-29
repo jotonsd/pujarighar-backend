@@ -10,6 +10,9 @@ Sources, all free:
   * Google + YouTube autocomplete: what people actually type.
   * Daraz search (public listing pages): how much is on sale online.
   * Google Ads Keyword Planner export, uploaded by the admin (optional).
+  * AI (Gemini, Agnes as fallback) — one call per run checks which found
+    searches are products a shop can sell; without AI only searches with a
+    product word (মূর্তি, মালা, ধূপ …) are kept.
 
 Opportunity score = Demand 45% + Online scarcity 40% + Festival season 15%.
 Scores are worked out when read (score_rows), from the raw signals stored
@@ -474,7 +477,8 @@ _EXCLUDE = {
     'facebook', 'youtube', 'whatsapp', 'হিন্দু ধর্ম', 'ধর্ম', 'dharma', 'religion', 'জন্মদিন', 'birthday',
     'abhinandan', 'অভিনন্দন', 'shubheccha', 'subhechha', 'greetings', 'message', 'মেসেজ', 'বাণী', 'পোস্ট', 'post',
     'ছবি', 'photo', 'photos', 'picture', 'dp', 'pp', 'ডিপি', 'ডিজাইন', 'design', 'designs', 'নাচ', 'dance', 'হোসেন',
-    'কন্যা', 'উদ্যান', 'জাতীয়', 'রিপোর্ট', 'report', 'ফড়িং',
+    'কন্যা', 'উদ্যান', 'জাতীয়', 'রিপোর্ট', 'report', 'ফড়িং', 'holidays', 'chuti', 'chhuti', 'ছুটির',
+    'বন্ধ', 'actress', 'actor', 'hegde', 'serial', 'সিরিয়াল', 'episode', 'biryani', 'restaurant', 'hotel',
 }
 # A search made only of these words names an event or a god, not a thing to buy.
 _GENERIC = {
@@ -550,6 +554,67 @@ def guess_category(text: str) -> str:
     return 'OTHER'
 
 
+# Words that name a thing to buy. Used only when AI can't check the list.
+_NOT_PRODUCT_HINTS = {'gopal', 'গোপালের', 'collection', 'কালেকশন', 'light', 'লাইট', 'ফল', 'fruit', 'হলুদ',
+                      'temple', 'mandir', 'মন্দির', 'deep', 'ring', 'glass', 'pot', 'হোম', 'photo', 'ছবি'}
+_PRODUCT_WORDS = {h for _, hints in _CATEGORY_HINTS for h in hints if h not in _NOT_PRODUCT_HINTS} | {
+    'জিনিস', 'সামগ্রী', 'সেট', 'set', 'kit', 'items', 'item', 'মালা', 'শাড়ি', 'ধুতি', 'টিপ', 'চুড়ি', 'পৈতা',
+    'ঘটি', 'প্রদীপ', 'থালি', 'মূর্তি', 'murti', 'idol', 'statue', 'frame', 'photo frame'}
+
+
+def has_product_word(core: str) -> bool:
+    return any(has_term(core, w) for w in _PRODUCT_WORDS)
+
+
+AI_JUDGE_CHUNK = 150
+
+
+def _judge_prompt(items: list[str]) -> str:
+    cats = ', '.join(CATEGORIES)
+    lines = '\n'.join(f'{i}. {t}' for i, t in enumerate(items))
+    return f"""These are Google searches from Bangladesh. Pick ONLY the ones that name a physical product a shop
+can sell for Hindu worship, puja, rituals, Hindu festivals, a Hindu wedding/ritual, or a home shrine
+(idols, puja items, mala, shakha-pola, sindoor, dhoop, diya, puja clothes, panjika, puja utensils, decoration ...).
+
+NOT products: people (actors, poets, folk characters, celebrities), films, songs, places, temples as places,
+holidays/leave, dates, news, food dishes or restaurants, general topics ("hindu marriage", "puja holidays").
+
+Searches:
+{lines}
+
+For each product give the index, a short Bengali product name, a short English product name (as a shopper
+would type it on Daraz) and one category from: {cats}.
+Reply with JSON only: {{"products": [{{"i": 0, "bn": "শাঁখা পলা", "en": "shakha pola", "cat": "MALA_JEWELLERY"}}]}}
+Leave out everything that is not a product."""
+
+
+def _judge(items: list[str]) -> dict[int, dict] | None:
+    """AI check — index → {bn, en, cat} for the products. None if AI can't answer."""
+    from api.services.blog_ai_service import BlogAiError, _gemini, _json
+    out: dict[int, dict] = {}
+    for start in range(0, len(items), AI_JUDGE_CHUNK):
+        chunk = items[start:start + AI_JUDGE_CHUNK]
+        try:
+            data = _json(_gemini(_judge_prompt(chunk), as_json=True, temperature=0))
+        except BlogAiError as e:
+            logger.warning(f'Market demand AI check failed: {e}')
+            return None
+        for p in data.get('products') or []:
+            if not isinstance(p, dict):
+                continue
+            try:
+                i = int(p.get('i'))
+            except (TypeError, ValueError):
+                continue
+            if not 0 <= i < len(chunk):
+                continue
+            cat = str(p.get('cat') or '').upper()
+            out[start + i] = {'bn': str(p.get('bn') or '').strip()[:150],
+                              'en': str(p.get('en') or '').strip()[:150],
+                              'cat': cat if cat in CATEGORIES else ''}
+    return out
+
+
 def _discover(run: MarketDemandRun) -> list[str]:
     """Collects real searches and turns them into GOOGLE keywords. Returns warnings."""
     warnings: list[str] = []
@@ -608,21 +673,40 @@ def _discover(run: MarketDemandRun) -> list[str]:
     except SourceBlocked as e:
         warnings.append(str(e))
 
-    # 3. Save: update evidence on known keywords, add the strongest new ones.
+    # 3. Product check. AI reads the candidates plus the GOOGLE keywords saved
+    # before, and keeps only things a shop can sell — names, actors, holidays,
+    # places drop out (and old ones that slipped in are removed).
+    rank = lambda e: (e['trends_top'] or 0) / 10 + e['hits'] + (2 if e['intent'] else 0) + (3 if e['rising'] else 0)  # noqa: E731
+    ranked = sorted(found.items(), key=lambda kv: -rank(kv[1]))[:MAX_PRODUCT_CHECKS]
+    saved_auto = list(MarketKeyword.objects.filter(source='GOOGLE'))
+    items = [e['core'] for _, e in ranked] + [
+        ' / '.join(dict.fromkeys(t for t in (k.name_bn, k.name_en) if t)) for k in saved_auto]
+    _check_stop(run)
+    verdict = _judge(items) if items else {}
+    ai_ok = verdict is not None
+    if not ai_ok:
+        warnings.append('AI দিয়ে পণ্য যাচাই করা যায়নি — শুধু পণ্যের শব্দ (মূর্তি, মালা, ধূপ …) আছে এমন সার্চ রাখা হয়েছে')
+        verdict = {i: {'bn': '', 'en': '', 'cat': ''} for i, t in enumerate(items)
+                   if any(has_product_word(x) for x in t.split(' / '))}
+    removed = 0
+    for j, k in enumerate(saved_auto):
+        if len(ranked) + j not in verdict and not k.offline_availability:
+            k.delete()
+            removed += 1
+    _check_stop(run)
+
     existing: dict[str, MarketKeyword] = {}
     for k in MarketKeyword.objects.all():
         for t in (k.name_bn, k.name_en, k.search_bn, k.search_en):
             if t:
                 existing.setdefault(_key(t), k)
     now = timezone.now().isoformat()
-    rank = lambda e: (e['trends_top'] or 0) / 10 + e['hits'] + (2 if e['intent'] else 0) + (3 if e['rising'] else 0)  # noqa: E731
     new_count, checks, checks_blocked = 0, 0, False
 
     def sells(core: str) -> bool:
-        """Product check: do people search this thing's price? Songs, names,
-        places and greetings don't come back with "<it> দাম / price"."""
+        """Without AI: do people search this thing's price?"""
         nonlocal checks, checks_blocked
-        if checks_blocked or checks >= MAX_PRODUCT_CHECKS:
+        if checks_blocked:
             return False
         checks += 1
         is_bn = bool(re.search(r'[\u0980-\u09FF]', core))
@@ -637,24 +721,35 @@ def _discover(run: MarketDemandRun) -> list[str]:
             _sleep(0.5, 1.1)
         return any(has_term(x, core) and clean_query(x)[1] for x in sugs)
 
-    for key, e in sorted(found.items(), key=lambda kv: -rank(kv[1])):
+    for idx, (key, e) in enumerate(ranked):
+        v = verdict.get(idx)
+        if v is None:
+            continue
         evidence = {'hits': e['hits'], 'buy_intent': e['intent'], 'trends_top': e['trends_top'],
                     'rising': e['rising'], 'examples': e['examples'], 'seen_at': now}
-        k = existing.get(key)
+        k = next((existing[x] for x in (key, _key(v['bn']), _key(v['en'])) if x and x in existing), None)
         if k:
             MarketKeyword.objects.filter(pk=k.pk).update(discovery=evidence)
             continue
         if new_count >= MAX_NEW_PER_RUN:
             continue
         core = e['core']
-        if not e['intent'] and not sells(core):
+        if not ai_ok and not e['intent'] and not sells(core):
             continue
         is_bn = bool(re.search(r'[\u0980-\u09FF]', core))
+        name_bn = v['bn'] or core
+        name_en = v['en'] or ('' if is_bn else core)
         k = MarketKeyword.objects.create(
-            name_bn=core[:150], name_en='' if is_bn else core.title()[:150],
-            category=guess_category(core), source='GOOGLE', discovery=evidence)
-        existing[key] = k
+            name_bn=name_bn[:150], name_en=name_en.title()[:150] if name_en.isascii() else name_en[:150],
+            search_bn=core[:150] if is_bn and core != name_bn else '',
+            search_en=core[:150] if not is_bn and core.lower() != name_en.lower() else '',
+            category=v['cat'] or guess_category(core), source='GOOGLE', discovery=evidence)
+        for t in (key, _key(name_bn), _key(name_en)):
+            if t:
+                existing[t] = k
         new_count += 1
+    if removed:
+        warnings.append(f'পণ্য নয় এমন {removed}টি পুরোনো কীওয়ার্ড সরানো হয়েছে')
     MarketDemandRun.objects.filter(pk=run.pk).update(
         detail=f'{len(found)}:{new_count}', updated_at=timezone.now())
     return warnings
