@@ -275,3 +275,41 @@ def market_demand_stop(request):
     if not job:
         return _error('কোনো বিশ্লেষণ চলছে না', 409)
     return ApiResponse(message='Stopped', data=_run(job))
+
+
+def _year_month(src) -> tuple[int, int] | str:
+    from django.utils import timezone
+    today = timezone.localdate()
+    try:
+        year = int(src.get('year') or today.year)
+        month = int(src.get('month') or today.month)
+    except (TypeError, ValueError):
+        return 'Invalid year or month'
+    if not 1 <= month <= 12:
+        return 'Invalid month'
+    if not today.year - 1 <= year <= today.year + 2:
+        return f'{today.year - 1}–{today.year + 2} সালের মধ্যে একটি বছর দিন'
+    return year, month
+
+
+@api_view(['GET'])
+@permission_classes([IsAuthenticated, has_permission('market_festivals', 'view')])
+def market_festivals_month(request):
+    """?year=&month= → every day's panjika Bangla date, tithi, lunar days and festivals."""
+    ym = _year_month(request.query_params)
+    if isinstance(ym, str):
+        return _error(ym)
+    svc.ensure_festivals([ym[0]])
+    return ApiResponse(message='OK', data=svc.panjika_month(*ym))
+
+
+@api_view(['POST'])
+@permission_classes([IsAuthenticated, has_permission('market_festivals', 'edit')])
+def market_festivals_month_ai(request):
+    """{year, month}: AI reads that month of the panjika (Google Search) to compare."""
+    ym = _year_month(request.data)
+    if isinstance(ym, str):
+        return _error(ym)
+    if not svc.start_panjika_ai(*ym):
+        return _error('এই মাস এখন মিলিয়ে দেখা হচ্ছে — একটু অপেক্ষা করুন', 409)
+    return ApiResponse(message='Started', data={'status': 'RUNNING', 'year': ym[0], 'month': ym[1]}, status_code=201)

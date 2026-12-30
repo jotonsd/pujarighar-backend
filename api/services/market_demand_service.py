@@ -692,28 +692,34 @@ def _ai_list(run: MarketDemandRun) -> list[str]:
 
 # ─── Festival calendar, filled by itself ─────────────────────────────────────
 
+AUTO_NOTE = 'পঞ্জিকা হিসাব অনুযায়ী স্বয়ংক্রিয়'
+
+
 def ensure_festivals(years: list[int] | None = None) -> int:
-    """Adds the year's festivals (hindu_calendar) once per kind and year;
-    rows the admin edited or hid are left alone. Returns how many were added."""
+    """Adds the year's festivals (hindu_calendar) once per kind and year, and
+    moves untouched calculated rows when the calculation changes. Rows the
+    admin edited, hid, or the AI set are left alone. Returns rows added."""
     from api.services import hindu_calendar
     today = timezone.localdate()
     years = years or [today.year, today.year + 1]
     added = 0
     from django.core.cache import cache
     for year in years:
-        if cache.get(f'market-festivals-filled:{year}'):
+        key = f'market-festivals-filled:v2:{year}'
+        if cache.get(key):
             continue
-        have = set(AdFestival.objects.filter(date__year=year).exclude(kind='').values_list('kind', flat=True))
-        if len(have) >= len(hindu_calendar.FESTIVALS):
-            continue
+        rows = {f.kind: f for f in AdFestival.objects.filter(date__year=year).exclude(kind='')}
         for f in hindu_calendar.festivals_for_year(year):
-            if f['kind'] in have:
-                continue
-            AdFestival.objects.create(
-                name_bn=f['name_bn'], name_en=f['name_en'], date=f['date'], kind=f['kind'], is_auto=True,
-                note='পঞ্জিকা হিসাব অনুযায়ী স্বয়ংক্রিয়')
-            added += 1
-        cache.set(f'market-festivals-filled:{year}', True, 6 * 3600)
+            row = rows.get(f['kind'])
+            if row is None:
+                AdFestival.objects.create(
+                    name_bn=f['name_bn'], name_en=f['name_en'], date=f['date'], kind=f['kind'], is_auto=True,
+                    note=AUTO_NOTE)
+                added += 1
+            elif row.is_auto and not row.is_dismissed and row.note == AUTO_NOTE and row.date != f['date']:
+                row.date = f['date']
+                row.save(update_fields=['date', 'updated_at'])
+        cache.set(key, True, 6 * 3600)
     return added
 
 
@@ -1120,8 +1126,9 @@ AI_FEST_TTL = 3600
 def _ai_festival_prompt(year: int) -> str:
     kinds = '\n'.join(f'- {code}: {bn} ({en})' for code, (bn, en) in FESTIVAL_KINDS.items())
     return f"""Search the web and list the dates of the Hindu festivals and pujas in the year {year}
-AS OBSERVED IN BANGLADESH (follow Bangladeshi Bengali panjika — Gupta Press / Bisuddha Siddhanta —
-and the Bangladesh government holiday list; where Bangladesh differs from Kolkata, give Bangladesh's date).
+AS THE BENGALI PANJIKA GIVES THEM (Gupta Press / Bisuddha Siddhanta, which Hindus in Bangladesh follow).
+Use the panjika, NOT the Bangladesh government calendar: Pohela Boishakh is 1 Boishakh of the panjika
+(14 or 15 April), not the fixed government 14 April.
 
 Include every festival in this list (use these codes as "kind"):
 {kinds}
@@ -1217,9 +1224,10 @@ def start_ai_festivals(year: int) -> bool:
         except Exception as e:  # noqa: BLE001
             logger.error(f'AI festival calendar {year} failed: {e}', exc_info=True)
             result = {'status': 'FAILED', 'year': year, 'error': 'AI দিয়ে ক্যালেন্ডার তৈরি করা যায়নি — আবার চেষ্টা করুন'}
+        try:
+            cache.set(key, result, AI_FEST_TTL)   # DB cache: save before the connection closes
         finally:
             connection.close()
-        cache.set(key, result, AI_FEST_TTL)
     threading.Thread(target=_run, name='festival-ai', daemon=True).start()
     return True
 
@@ -1227,3 +1235,135 @@ def start_ai_festivals(year: int) -> bool:
 def ai_festivals_status(year: int) -> dict | None:
     from django.core.cache import cache
     return cache.get(AI_FEST_KEY.format(year=year))
+
+
+# ─── Month calendar (panjika) + AI check ─────────────────────────────────────
+#
+# The month grid: every day's panjika Bangla date and tithi (hindu_calendar),
+# ekadashi / purnima / amavasya / sankranti, and the festivals saved in the
+# Festival Calendar. On click the AI reads that month of the Bengali panjika
+# with Google Search and the page shows where it differs from the calculation.
+
+PANJIKA_AI_KEY = 'panjika-ai:{year}-{month}'
+EN_MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September',
+             'October', 'November', 'December']
+LUNAR_EVENTS = ('EKADASHI', 'PURNIMA', 'AMAVASYA', 'SANKRANTI')
+
+
+def panjika_month(year: int, month: int) -> dict:
+    from api.services import hindu_calendar
+    days = hindu_calendar.month_days(year, month)
+    by_date = {d['date']: d for d in days}
+    for f in AdFestival.objects.filter(date__year=year, date__month=month, is_dismissed=False).order_by('date'):
+        d = by_date.get(f.date.isoformat())
+        if d is not None:
+            d['events'].append({'type': 'FESTIVAL', 'name_bn': f.name_bn, 'name_en': f.name_en, 'kind': f.kind})
+    return {'year': year, 'month': month, 'days': days, 'ai': panjika_ai_status(year, month)}
+
+
+def _panjika_prompt(year: int, month: int) -> str:
+    name = EN_MONTHS[month - 1]
+    return f"""Search the web for the Bengali panjika (Gupta Press / Bisuddha Siddhanta panjika, as Hindus in
+Bangladesh follow it) for {name} {year}.
+
+IMPORTANT: use the PANJIKA Bangla date, NOT the Bangladesh government / Bangla Academy revised calendar.
+
+Give, for every day of {name} {year}: the panjika Bangla date (day number and month name in Bengali) and the
+tithi at sunrise in Bengali (e.g. "শুক্লা একাদশী", "পূর্ণিমা", "কৃষ্ণা তৃতীয়া").
+Also list every ekadashi, purnima, amavasya and sankranti day, and the Hindu pujas, vrats and festivals in
+that month (type PUJA).
+
+Reply with JSON only:
+{{"days": [{{"date": "{year}-{month:02d}-01", "bn_day": 15, "bn_month": "পৌষ", "tithi": "কৃষ্ণা অষ্টমী"}}],
+  "events": [{{"date": "{year}-{month:02d}-10", "type": "EKADASHI", "name_bn": "সফলা একাদশী", "name_en": "Saphala Ekadashi"}}],
+  "source": "short source name"}}
+type is one of EKADASHI, PURNIMA, AMAVASYA, SANKRANTI, PUJA."""
+
+
+_BN_DIGITS = str.maketrans('০১২৩৪৫৬৭৮৯', '0123456789')
+
+
+def compare_panjika(year: int, month: int, data: dict) -> dict:
+    """Puts the AI's month next to the calculation: per-day differences,
+    lunar days only one side has, and the AI's pujas for the grid."""
+    from api.services import hindu_calendar
+    calc = {d['date']: d for d in hindu_calendar.month_days(year, month)}
+    prefix = f'{year}-{month:02d}-'
+    day_diffs = {}
+    for x in data.get('days') or []:
+        if not isinstance(x, dict) or not str(x.get('date', '')).startswith(prefix):
+            continue
+        c = calc.get(x['date'])
+        if not c:
+            continue
+        try:
+            bn_day = int(str(x.get('bn_day', '')).translate(_BN_DIGITS))
+        except ValueError:
+            continue
+        bn_month = str(x.get('bn_month') or '').strip()
+        if bn_day != c['bn_day'] or (bn_month and bn_month != c['bn_month_name']):
+            day_diffs[x['date']] = {'bn_day': bn_day, 'bn_month': bn_month or c['bn_month_name'],
+                                    'tithi': str(x.get('tithi') or '')[:40]}
+    ai_lunar: dict[str, set] = {t: set() for t in LUNAR_EVENTS}
+    pujas = []
+    for e in data.get('events') or []:
+        if not isinstance(e, dict) or not str(e.get('date', '')).startswith(prefix) or e['date'] not in calc:
+            continue
+        typ = str(e.get('type') or '').upper()
+        item = {'date': e['date'], 'type': typ, 'name_bn': str(e.get('name_bn') or '').strip()[:80],
+                'name_en': str(e.get('name_en') or '').strip()[:80]}
+        if typ in ai_lunar:
+            ai_lunar[typ].add(e['date'])
+            pujas.append(item)   # keeps the AI's names (e.g. "সফলা একাদশী")
+        elif typ == 'PUJA' and item['name_bn']:
+            pujas.append(item)
+    lunar_diffs = []
+    for typ in LUNAR_EVENTS:
+        mine = {d for d, c in calc.items() if any(ev['type'] == typ for ev in c['events'])}
+        if not ai_lunar[typ]:
+            continue   # the AI said nothing about this kind — nothing to compare
+        for d in sorted(ai_lunar[typ] - mine):
+            lunar_diffs.append({'type': typ, 'date': d, 'side': 'AI_ONLY'})
+        for d in sorted(mine - ai_lunar[typ]):
+            lunar_diffs.append({'type': typ, 'date': d, 'side': 'CALC_ONLY'})
+    return {'day_diffs': day_diffs, 'lunar_diffs': lunar_diffs, 'events': pujas,
+            'source': str(data.get('source') or '')[:80]}
+
+
+def start_panjika_ai(year: int, month: int) -> bool:
+    from django.core.cache import cache
+    key = PANJIKA_AI_KEY.format(year=year, month=month)
+    running = {'status': 'RUNNING', 'year': year, 'month': month}
+    if not cache.add(key, running, AI_FEST_TTL):
+        if (cache.get(key) or {}).get('status') == 'RUNNING':
+            return False
+        cache.set(key, running, AI_FEST_TTL)
+
+    def _run():
+        from api.services.blog_ai_service import BlogAiError, _gemini, _json
+        close_old_connections()
+        ttl = AI_FEST_TTL
+        try:
+            data = _json(_gemini(_panjika_prompt(year, month), search=True, temperature=0.1))
+            if not data.get('days') and not data.get('events'):
+                raise BlogAiError('AI এই মাসের পঞ্জিকা খুঁজে পায়নি — একটু পরে আবার চেষ্টা করুন')
+            result = {'status': 'DONE', 'year': year, 'month': month, 'checked_at': timezone.now().isoformat(),
+                      **compare_panjika(year, month, data)}
+            ttl = 60 * 86400   # a month's panjika doesn't change — keep the check
+        except BlogAiError as e:
+            result = {'status': 'FAILED', 'year': year, 'month': month, 'error': str(e)}
+        except Exception as e:  # noqa: BLE001
+            logger.error(f'Panjika AI check {year}-{month} failed: {e}', exc_info=True)
+            result = {'status': 'FAILED', 'year': year, 'month': month,
+                      'error': 'AI দিয়ে মিলিয়ে দেখা যায়নি — আবার চেষ্টা করুন'}
+        try:
+            cache.set(key, result, ttl)
+        finally:
+            connection.close()
+    threading.Thread(target=_run, name='panjika-ai', daemon=True).start()
+    return True
+
+
+def panjika_ai_status(year: int, month: int) -> dict | None:
+    from django.core.cache import cache
+    return cache.get(PANJIKA_AI_KEY.format(year=year, month=month))

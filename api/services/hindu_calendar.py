@@ -12,6 +12,12 @@ itself every year without anyone typing dates.
 Positions use Meeus' shortened series (Moon ±0.05°, Sun ±0.01°), plenty for
 12° tithis; a tithi ending within minutes of the checked time can still
 land a day off, so the admin can correct any date (an edited date is kept).
+
+The Bangla date (বঙ্গাব্দ) is the panjika's solar calendar, not the Bangla
+Academy / government one: the Sun of the Surya Siddhanta (the system of the
+Gupta Press panjika) enters a sign — sankranti — and the new month starts
+the next day if that moment is before midnight, the day after if later.
+Checked against West Bengal's Poila Baisakh 2019–2025 (14 or 15 April).
 """
 import math
 from datetime import date, datetime, timedelta, timezone as dt_timezone
@@ -28,12 +34,12 @@ FESTIVALS = [
     ('SARASWATI',   'সরস্বতী পূজা',          'Saraswati Puja',        ('tithi', _M['Magha'], 5, 'sunrise')),
     ('SHIVRATRI',   'মহা শিবরাত্রি',          'Maha Shivratri',        ('tithi', _M['Magha'], 29, 'midnight')),
     ('DOL',         'দোলযাত্রা',              'Dol Jatra',             ('tithi', _M['Phalguna'], 15, 'sunrise')),
-    ('BAISHAKH',    'পয়লা বৈশাখ',            'Pohela Boishakh',       ('fixed', 4, 14)),
+    ('BAISHAKH',    'পয়লা বৈশাখ',            'Pohela Boishakh',       ('month', 0)),        # 1 Boishakh by the panjika
     ('RATH',        'রথযাত্রা',               'Rath Yatra',            ('tithi', _M['Ashadha'], 2, 'sunrise')),
-    ('MANASA',      'মনসা পূজা',              'Manasa Puja',           ('fixed', 8, 17)),   # Shravan sankranti — kept on 17 Aug in Bengal
+    ('MANASA',      'মনসা পূজা',              'Manasa Puja',           ('sankranti', 4)),    # Shravan sankranti (Sun enters Simha)
     ('JANMASHTAMI', 'জন্মাষ্টমী',              'Janmashtami',           ('tithi', _M['Shravana'], 23, 'midnight')),
     ('GANESH',      'গণেশ চতুর্থী',            'Ganesh Chaturthi',      ('tithi', _M['Bhadrapada'], 4, 'noon')),
-    ('VISHWAKARMA', 'বিশ্বকর্মা পূজা',         'Vishwakarma Puja',      ('fixed', 9, 17)),   # Bhadra sankranti — kept on 17 Sep in Bengal
+    ('VISHWAKARMA', 'বিশ্বকর্মা পূজা',         'Vishwakarma Puja',      ('sankranti', 5)),    # Bhadra sankranti (Sun enters Kanya)
     ('DURGA',       'দুর্গাপূজা (মহাষ্টমী)',    'Durga Puja (Mahashtami)', ('tithi', _M['Ashwin'], 8, 'sunrise')),
     ('LAKSHMI',     'কোজাগরী লক্ষ্মীপূজা',     'Kojagari Lakshmi Puja', ('tithi', _M['Ashwin'], 15, 'midnight')),
     ('KALI',        'কালীপূজা ও দীপাবলি',      'Kali Puja & Diwali',    ('tithi', _M['Ashwin'], 30, 'midnight')),
@@ -203,12 +209,152 @@ def _tithi_date(year: int, months: list[dict], month: int, target: int, when: st
 
 def festivals_for_year(year: int) -> list[dict]:
     months = lunar_months(year)
+    sks = sankrantis(date(year - 1, 12, 1), date(year, 12, 31))
     out = []
     for kind, bn, en, rule in FESTIVALS:
         if rule[0] == 'fixed':
             day = date(year, rule[1], rule[2])
+        elif rule[0] == 'month':
+            day = next((x['month_start'] for x in sks if x['sign'] == rule[1] and x['month_start'].year == year), None)
+        elif rule[0] == 'sankranti':
+            day = next((x['day'] for x in sks if x['sign'] == rule[1] and x['day'].year == year), None)
         else:
             day = _tithi_date(year, months, rule[1], rule[2], rule[3])
         if day and day.year == year:
             out.append({'kind': kind, 'name_bn': bn, 'name_en': en, 'date': day})
     return sorted(out, key=lambda f: f['date'])
+
+
+# ─── Bangla date: the panjika's solar calendar ───────────────────────────────
+
+BN_MONTHS = [('বৈশাখ', 'Boishakh'), ('জ্যৈষ্ঠ', 'Joishtho'), ('আষাঢ়', 'Asharh'), ('শ্রাবণ', 'Srabon'),
+             ('ভাদ্র', 'Bhadro'), ('আশ্বিন', 'Ashwin'), ('কার্তিক', 'Kartik'), ('অগ্রহায়ণ', 'Agrahayon'),
+             ('পৌষ', 'Poush'), ('মাঘ', 'Magh'), ('ফাল্গুন', 'Falgun'), ('চৈত্র', 'Choitro')]
+TITHI_BN = ['প্রতিপদ', 'দ্বিতীয়া', 'তৃতীয়া', 'চতুর্থী', 'পঞ্চমী', 'ষষ্ঠী', 'সপ্তমী', 'অষ্টমী', 'নবমী', 'দশমী',
+            'একাদশী', 'দ্বাদশী', 'ত্রয়োদশী', 'চতুর্দশী']
+TITHI_EN = ['Pratipada', 'Dwitiya', 'Tritiya', 'Chaturthi', 'Panchami', 'Shashthi', 'Saptami', 'Ashtami',
+            'Navami', 'Dashami', 'Ekadashi', 'Dwadashi', 'Trayodashi', 'Chaturdashi']
+
+# Surya Siddhanta Sun: mean longitude from the Kali Yuga epoch (midnight at
+# Ujjain, mean Sun at 0°) plus the manda correction.
+_KALI_JD = 588465.5
+_UJJAIN_LON = 75.7683
+_SS_YEAR = 1577917828 / 4320000          # sidereal year, days
+_SS_APOGEE = 77 + 7 / 60
+
+
+def ss_sun_longitude(jd: float) -> float:
+    days = jd - _KALI_JD + _UJJAIN_LON / 360
+    mean = (days * 360 / _SS_YEAR) % 360
+    m = math.radians(mean - _SS_APOGEE)
+    periphery = 14 - (20 / 60) * abs(math.sin(m))
+    return _norm(mean - math.degrees(math.asin(periphery / 360 * math.sin(m))))
+
+
+def _from_jd(jd: float) -> datetime:
+    return datetime(1970, 1, 1, tzinfo=dt_timezone.utc) + timedelta(days=jd - 2440587.5)
+
+
+def _hindu_day(moment: datetime) -> date:
+    """The day (sunrise to sunrise, Dhaka) a moment belongs to."""
+    local = (moment + timedelta(hours=UTC_OFFSET_H)).date()
+    return local - timedelta(days=1) if moment < sunrise_utc(local) else local
+
+
+def sankrantis(start: date, end: date) -> list[dict]:
+    """Every sankranti from `start` to `end`: {sign (0 = Mesha → Boishakh),
+    moment (UTC), day (the Hindu day it falls in), month_start}."""
+    out = []
+    d = start
+    jd = _jd(datetime(d.year, d.month, d.day, tzinfo=dt_timezone.utc))
+    sign = int(ss_sun_longitude(jd) // 30)
+    while d <= end:
+        nd = d + timedelta(days=1)
+        njd = _jd(datetime(nd.year, nd.month, nd.day, tzinfo=dt_timezone.utc))
+        nsign = int(ss_sun_longitude(njd) // 30)
+        if nsign != sign:
+            lo, hi = jd, njd
+            for _ in range(40):
+                mid = (lo + hi) / 2
+                if int(ss_sun_longitude(mid) // 30) == sign:
+                    lo = mid
+                else:
+                    hi = mid
+            moment = _from_jd(hi)
+            day = _hindu_day(moment)
+            before_midnight = (moment + timedelta(hours=UTC_OFFSET_H)).date() == day
+            out.append({'sign': nsign, 'moment': moment, 'day': day,
+                        'month_start': day + timedelta(days=1 if before_midnight else 2)})
+        d, jd, sign = nd, njd, nsign
+    return out
+
+
+def bangla_dates(start: date, end: date) -> dict[date, dict]:
+    """date → {day, month (0 = Boishakh), year (বঙ্গাব্দ)} for start…end."""
+    sks = sankrantis(start - timedelta(days=35), end)
+    starts = [(x['month_start'], x['sign']) for x in sks]
+    out = {}
+    d = start
+    while d <= end:
+        ms, sign = max(((s, g) for s, g in starts if s <= d), default=(None, None))
+        if ms is not None:
+            # Boishakh…Poush start in April…December of year N+593; Magh…Choitro in January…March.
+            year = ms.year - 593 if ms.month >= 4 else ms.year - 594
+            out[d] = {'day': (d - ms).days + 1, 'month': sign, 'year': year}
+        d += timedelta(days=1)
+    return out
+
+
+def tithi_name(t: int) -> tuple[str, str, str]:
+    """→ (paksha 'SHUKLA' | 'KRISHNA', bn, en). t: 1–30."""
+    if t == 15:
+        return 'SHUKLA', 'পূর্ণিমা', 'Purnima'
+    if t == 30:
+        return 'KRISHNA', 'অমাবস্যা', 'Amavasya'
+    paksha = 'SHUKLA' if t < 15 else 'KRISHNA'
+    i = (t - 1) % 15
+    return paksha, TITHI_BN[i], TITHI_EN[i]
+
+
+def month_days(year: int, month: int) -> list[dict]:
+    """Every day of a Gregorian month with its panjika Bangla date, the
+    tithi at sunrise, and the ekadashi / purnima / amavasya / sankranti days."""
+    first = date(year, month, 1)
+    last = (first.replace(day=28) + timedelta(days=4)).replace(day=1) - timedelta(days=1)
+    bn = bangla_dates(first, last)
+    sk_by_day = {x['day']: x for x in sankrantis(first - timedelta(days=2), last)}
+    out = []
+    prev = tithi(_jd(sunrise_utc(first - timedelta(days=1))))
+    d = first
+    while d <= last:
+        t = tithi(_jd(sunrise_utc(d)))
+        nxt = tithi(_jd(sunrise_utc(d + timedelta(days=1))))
+        # A tithi that holds at no sunrise (kshaya) is kept on the day it
+        # begins and ends in; one that holds at two sunrises counts once.
+        present = {t} | ({(t % 30) + 1} if nxt == (t % 30) + 2 or (t == 29 and nxt == 1) else set())
+        events = []
+        for target, kind, ebn, een in ((11, 'EKADASHI', 'একাদশী', 'Ekadashi'), (26, 'EKADASHI', 'একাদশী', 'Ekadashi'),
+                                       (15, 'PURNIMA', 'পূর্ণিমা', 'Purnima'), (30, 'AMAVASYA', 'অমাবস্যা', 'Amavasya')):
+            if target in present and prev != target:
+                side = ('শুক্লা' if target == 11 else 'কৃষ্ণা') if kind == 'EKADASHI' else ''
+                side_en = ('Shukla' if target == 11 else 'Krishna') if kind == 'EKADASHI' else ''
+                events.append({'type': kind, 'name_bn': f'{side} {ebn}'.strip(), 'name_en': f'{side_en} {een}'.strip()})
+        sk = sk_by_day.get(d)
+        if sk:
+            m = BN_MONTHS[(sk['sign'] - 1) % 12]
+            events.append({'type': 'SANKRANTI', 'name_bn': f'{m[0]} সংক্রান্তি', 'name_en': f'{m[1]} Sankranti'})
+        paksha, tbn, ten = tithi_name(t)
+        b = bn.get(d)
+        out.append({
+            'date': d.isoformat(),
+            'bn_day': b['day'] if b else None,
+            'bn_month': b['month'] if b else None,
+            'bn_month_name': BN_MONTHS[b['month']][0] if b else '',
+            'bn_month_en': BN_MONTHS[b['month']][1] if b else '',
+            'bn_year': b['year'] if b else None,
+            'tithi': t, 'paksha': paksha, 'tithi_bn': tbn, 'tithi_en': ten,
+            'events': events,
+        })
+        prev = t
+        d += timedelta(days=1)
+    return out
