@@ -2893,7 +2893,7 @@ class MarketKeyword(BaseModel):
     # Where it came from: GOOGLE (found in real Google/YouTube searches by the
     # discovery step), PLANNER (Keyword Planner file), STARTER (first seed
     # list) or MANUAL (typed in on the Keyword List page).
-    SOURCE_CHOICES = [('GOOGLE', 'Google searches'), ('PLANNER', 'Keyword Planner'),
+    SOURCE_CHOICES = [('AI', 'AI top-100 list'), ('GOOGLE', 'Google searches'), ('PLANNER', 'Keyword Planner'),
                       ('STARTER', 'Starter list'), ('MANUAL', 'Added by hand')]
     source    = models.CharField(max_length=10, choices=SOURCE_CHOICES, default='MANUAL', db_index=True)
     # Discovery evidence: {"hits": 7, "buy_intent": true, "trends_top": 85,
